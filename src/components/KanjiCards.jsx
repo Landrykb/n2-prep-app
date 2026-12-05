@@ -151,6 +151,27 @@ function DeckCard({ row, index, total, onNext, t }) {
           {data?.meaning && (
             <p className="text-center text-2xl font-bold text-white">{data.meaning}</p>
           )}
+          {(data?.parts?.length > 0 || data?.hook) && (
+            <div className="space-y-2">
+              <p className="text-[11px] font-bold tracking-widest text-slate-500">
+                {t('cards.makeUp')}
+              </p>
+              {data?.parts?.length > 0 && (
+                <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                  {data.parts.map((p, i) => (
+                    <span key={i} className="flex items-baseline gap-1.5">
+                      {i > 0 && <span className="text-slate-500">+</span>}
+                      <span className="text-xl font-bold text-white">{p.glyph}</span>
+                      {p.name && <span className="text-xs text-slate-400">{p.name}</span>}
+                    </span>
+                  ))}
+                </p>
+              )}
+              {data?.hook && (
+                <p className="text-sm leading-relaxed text-[#FFA08D]">{data.hook}</p>
+              )}
+            </div>
+          )}
           {data?.paths?.length > 0 && (
             <div className="space-y-2">
               <p className="text-[11px] font-bold tracking-widest text-slate-500">
