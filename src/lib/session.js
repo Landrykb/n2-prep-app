@@ -9,6 +9,7 @@
 import { scenes } from '../data/scenes.js'
 import { listeningPlus } from '../data/listeningPlus.js'
 import { n2Listening } from '../data/n2Listening.js'
+import { justAskSets } from '../data/justAsk.js'
 import { todaySession } from './queue.js'
 import { recordMetric } from './metrics.js'
 import { emitLearnerStateSaved } from './stateEvents.js'
@@ -59,6 +60,20 @@ export function pickListeningForDiagnosis(diagnosis, dateStr) {
   })
   const nearest = byDistance.filter((d) => Math.abs(LEVEL_ORDER.indexOf(d.level) - wantIdx) === Math.abs(LEVEL_ORDER.indexOf(byDistance[0].level) - wantIdx))
   return nearest[dateHash(`${dateStr}|listening`) % nearest.length]
+}
+
+/** The bite step rotates (Elevation 2, issue #28): listening one
+ *  day, a Just ask word-choice drill the next — the two alternate
+ *  inside the same step instead of stacking into a longer
+ *  session. Deterministic per date, and the planner and the
+ *  session agree because both ask this one function. */
+export function biteKindForDate(dateStr) {
+  return dateHash(`${dateStr}|bite`) % 2 === 0 ? 'justask' : 'listening'
+}
+
+/** The day's Just ask set (src/data/justAsk.js). */
+export function pickJustAskForDate(dateStr) {
+  return justAskSets[Math.abs(dateHash(`${dateStr}|justask`)) % justAskSets.length]
 }
 
 /** Up to 5 of today's queue cards: genuinely due first, then new. */

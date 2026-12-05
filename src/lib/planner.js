@@ -21,7 +21,7 @@ import { loadQueue } from './queue.js'
 import { loadProfile, loadDiagnosis } from './profile.js'
 import { loadTwin, saveTwin, refreshTwin, topPatterns } from './twin.js'
 import { detectMode } from './modes.js'
-import { todayStr, pickSceneForProfile, pickListeningForDiagnosis, buildSessionCards } from './session.js'
+import { todayStr, pickSceneForProfile, pickListeningForDiagnosis, buildSessionCards, biteKindForDate, pickJustAskForDate } from './session.js'
 import { shadowPlan } from './plannerShadow.js'
 import { emitLearnerStateSaved } from './stateEvents.js'
 import { t as translate } from './i18n.js'
@@ -258,7 +258,11 @@ export function buildPlan(forDate, { save = true } = {}) {
 
   const budget = experiment?.variable === 'card-budget' ? Number(experiment.variant) || MAX_CARDS : MAX_CARDS
   const cards = planCards(queue, mode, diagnosis, budget)
-  const bite = pickListeningForDiagnosis(diagnosis, forDate)
+  // The bite rotates (Elevation 2): listening one day, a Just ask
+  // word-choice drill the next — session.js owns the day rule.
+  const biteKind = biteKindForDate(forDate)
+  const bite = biteKind === 'listening' ? pickListeningForDiagnosis(diagnosis, forDate) : null
+  const drill = biteKind === 'justask' ? pickJustAskForDate(forDate) : null
   const top = topPatterns(twin, 1)[0]
   const minutes = Math.max(3, Math.round(3 + cards.length * 0.5 + 2))
 
@@ -278,8 +282,10 @@ export function buildPlan(forDate, { save = true } = {}) {
     sceneTitle: pick.scene.title,
     cardIds: cards.map((c) => c.id),
     cardBudget: cards.length,
-    listeningItemId: bite.id || bite.title,
-    listeningTitle: bite.title,
+    listeningItemId: bite ? bite.id || bite.title : null,
+    listeningTitle: bite ? bite.title : null,
+    biteKind,
+    justAskId: drill ? drill.id : null,
     focusPattern: top && !['slump', 'badweek'].includes(mode) ? top.id : null,
     focusLabel: top ? top.label : null,
     experiment: experiment ? { id: experiment.id, variable: experiment.variable, variant: experiment.variant, variantLabel: experiment.variantLabel } : null,
@@ -289,8 +295,8 @@ export function buildPlan(forDate, { save = true } = {}) {
     source: 'rules-v1',
     createdAt: new Date().toISOString(),
     consumed: false,
-    note: enTr(cards.length === 1 ? 'planner.noteOne' : 'planner.noteMany', { title: pick.scene.title, cards: cards.length, minutes, reason: modeReason }),
-    noteKey: cards.length === 1 ? 'planner.noteOne' : 'planner.noteMany',
+    note: enTr(cards.length === 1 ? (biteKind === 'justask' ? 'planner.noteOneDrill' : 'planner.noteOne') : (biteKind === 'justask' ? 'planner.noteManyDrill' : 'planner.noteMany'), { title: pick.scene.title, cards: cards.length, minutes, reason: modeReason }),
+    noteKey: cards.length === 1 ? (biteKind === 'justask' ? 'planner.noteOneDrill' : 'planner.noteOne') : (biteKind === 'justask' ? 'planner.noteManyDrill' : 'planner.noteMany'),
     noteVars: { reasonKey, reasonVars },
   }
   if (save) {
