@@ -307,6 +307,48 @@ export function flattenSection(section) {
 }
 
 /** Score an attempt: per-type tallies and the three scaled section scores. */
+/**
+ * Trap anatomy (Elevation 3, issue #30): how each question type
+ * in THIS paper is built, counted from the paper's own
+ * questions. The counts are real (measured here, per paper);
+ * the construction notes in MockExam's results are true of the
+ * generator above — distractors are always real readings, real
+ * words, real meanings and real patterns, never invented ones.
+ * Nothing here claims anything about past JLPT papers.
+ */
+export function typeAnatomy(exam) {
+  const out = {}
+  const entry = (q) => {
+    const label = TYPE_LABEL[q.type] || q.type
+    out[label] = out[label] || { total: 0, sameShape: 0, withContext: 0, passages: 0 }
+    return out[label]
+  }
+  for (const section of exam.sections || []) {
+    for (const group of section.groups || []) {
+      let readingCounted = false
+      for (const q of group.questions || []) {
+        const a = entry(q)
+        a.total += 1
+        const correct = (q.options || []).find((o) => o.correct)
+        if ((q.type === 'kanji-reading' || q.type === 'orthography') && correct) {
+          // The generator's near pool: distractors are picked from
+          // words whose reading/word length sits within a whisker
+          // of the answer's — count how tight this paper ran.
+          if ((q.options || []).every((o) => Math.abs(o.label.length - correct.label.length) <= 1)) a.sameShape += 1
+        }
+        if (q.type === 'vocab-meaning') {
+          if (!String(q.prompt || '').includes('の意味として最もよい')) a.withContext += 1
+        }
+        if (q.type === 'reading' && group.passage && !readingCounted) {
+          a.passages += 1
+          readingCounted = true
+        }
+      }
+    }
+  }
+  return out
+}
+
 export function scoreExam(exam, answers) {
   const byType = {}
   const tally = (q) => {
