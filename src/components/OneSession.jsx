@@ -205,10 +205,12 @@ export default function OneSession({ setActive }) {
     recordVoiceAttempt({ scene, text, score, missing })
     try { markPlanConsumed(state.date) } catch { /* plan bookkeeping never blocks learning */ }
     setLastAttempt({ text, score, missing })
-    // And the fix speaks itself: below mastery, Nao's model line
-    // plays on its own (the neural chain; a refused autoplay just
-    // stays silent and the speaker button is still there).
-    if (score < MASTERY && scene.model) {
+    // Speaking Time (Elevation 5, issue #34): the learner said it
+    // first — now the model speaks, after EVERY scored attempt,
+    // mastered or not, so the ear can check the mouth against
+    // the reference. (Below mastery this already played; the
+    // mastered attempt was the one that never heard it.)
+    if (scene.model) {
       try { speakSenseiLine(scene.model, { cast: modelCast() }) } catch { /* best effort */ }
     }
     patch({ sceneAttempts: attempts, sceneBest: best, sceneDone: state.sceneDone || score >= MASTERY, sceneLastText: text, sceneLastScore: score, sceneLastMissing: missing })
@@ -392,6 +394,7 @@ export default function OneSession({ setActive }) {
             </div>
           </div>
           <p className="text-sm text-slate-200"><span className="text-[#FF8A75] font-semibold">{t('voice.yourTurn')}</span> {scene.promptEn}</p>
+          {state.sceneAttempts === 0 && <p className="text-xs text-slate-400">{t('session.speakingTime')}</p>}
           {(scene.keyPhrases || []).length > 0 && (
             <p className="text-xs text-slate-400 flex flex-wrap items-center gap-1.5">
               {scene.keyPhrases.map((kp) => (
