@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Play, Mic, MicOff, CheckCircle2, RotateCcw, Headphones, Sparkles, ChevronRight, Coffee } from 'lucide-react'
+import { Play, Mic, MicOff, CheckCircle2, RotateCcw, Headphones, Sparkles, ChevronRight, Coffee, HelpCircle } from 'lucide-react'
 import { loadProfile, loadDiagnosis, ladderWithStatus } from '../lib/profile.js'
 import { micErrorCopy } from '../lib/speechErrors.js'
 import { loadQueue, addToQueue, rateQueueItem } from '../lib/queue.js'
@@ -7,7 +7,9 @@ import { previewIntervals, Rating } from '../lib/fsrs.js'
 import {
   SESSION_KEY, MASTERY, todayStr, pickSceneForProfile, pickListeningForDiagnosis,
   buildSessionCards, loadSessionState, saveSessionState, loadIntent, saveEffort,
+  biteKindForDate, pickJustAskForDate,
 } from '../lib/session.js'
+import { justAskSets } from '../data/justAsk.js'
 import { bestScore, missingPhrases } from './VoiceLoop.jsx'
 import { scenes as allScenes } from '../data/scenes.js'
 import { recordVoiceAttempt, recordQueueRating, recordSessionSummary } from '../lib/twin.js'
@@ -55,6 +57,7 @@ function freshState(profile, diagnosis, queue, variant) {
     cardIds, ratedIds: [], cardResults: [], startedAt: new Date().toISOString(), elapsedBaseSec: 0,
     segmentStartAt: new Date().toISOString(),
     sceneBest: 0, sceneAttempts: 0, sceneDone: false, listeningPicked: null, done: false,
+    biteKind: plan?.biteKind || biteKindForDate(date), justAskId: plan?.justAskId || null, justAskPicked: null,
     sceneLastText: '', sceneLastScore: 0, sceneLastMissing: [],
     planMode: plan?.mode || null, planNote: plan?.note || null,
     planNoteKey: plan?.noteKey || null, planNoteVars: plan?.noteVars || null,
@@ -241,9 +244,31 @@ export default function OneSession({ setActive }) {
     })
   }
 
-  // --- Listening (Step 3) ---
+  // --- The bite (Step 3): listening, or a Just ask drill on drill
+  // days (Elevation 2) — the plan or the shared day rule decides.
+  const isDrillDay = state.biteKind === 'justask'
   const bite = useMemo(() => pickListeningForDiagnosis(diagnosis, state.date), [diagnosis, state.date])
   const biteQuestion = bite.questions[0]
+  const drill = useMemo(() => {
+    if (!isDrillDay) return null
+    return justAskSets.find((s) => s.id === state.justAskId) || pickJustAskForDate(state.date)
+  }, [isDrillDay, state.justAskId, state.date])
+  const pickDrill = (i) => {
+    if (state.justAskPicked !== null && state.justAskPicked !== undefined) return
+    try { markPlanConsumed(state.date) } catch { /* ignore */ }
+    patch({ justAskPicked: i })
+    if (drill && i !== drill.correct) {
+      // A missed drill joins the one queue, like every other miss.
+      const right = drill.options[drill.correct]
+      addToQueue([{
+        front: `${right.jp}（${right.reading}）— when "${drill.en}" means this`,
+        back: `${right.jp} — ${right.reading}`,
+        note: `${drill.question} ${drill.why}`,
+        source: 'justask', level: drill.level,
+      }])
+      setQueue(loadQueue())
+    }
+  }
 
   // --- End ---
   const ladder = useMemo(() => ladderWithStatus(diagnosis, { metrics: loadMetrics() }), [diagnosis])
@@ -263,13 +288,18 @@ export default function OneSession({ setActive }) {
       const listeningCorrect = state.listeningPicked !== null && state.listeningPicked !== undefined
         ? !!biteQuestion.options[state.listeningPicked]?.correct
         : null
+      if (isDrillDay && drill && state.justAskPicked !== null && state.justAskPicked !== undefined) {
+        recordMetric('justask_answered', { id: drill.id, correct: state.justAskPicked === drill.correct })
+      }
       recordSessionSummary({
         minutes: minutesSpent,
         accuracy01,
         lapseRate: results.length ? Math.round((again / results.length) * 100) / 100 : 0,
         proof,
-        listeningCorrect: isBusy ? null : listeningCorrect,
-        listeningScript: bite.script,
+        // A drill day feeds nothing into the listening record —
+        // the Twin's listening stats stay listening-only.
+        listeningCorrect: isBusy || isDrillDay ? null : listeningCorrect,
+        listeningScript: isDrillDay ? '' : bite.script,
       })
       recordMetric('session_completed', { minutes: minutesSpent, proof }) // gate metric (Doc 11)
       try { markPlanConsumed(state.date) } catch { /* ignore */ }
@@ -332,7 +362,7 @@ export default function OneSession({ setActive }) {
           {(isBusy ? [0] : [0, 1, 2]).map((s) => (
             <div key={s} className="flex-1">
               <div className={`h-1.5 rounded-full ${state.step >= s ? 'bg-[#FF6B57]' : 'bg-bun-700'}`} />
-              <p className={`text-[10px] mt-1.5 text-center ${state.step === s ? 'text-[#FF8A75] font-semibold' : 'text-slate-500'}`}>{s + 1}. {t(STEP_KEYS[s])}</p>
+              <p className={`text-[10px] mt-1.5 text-center ${state.step === s ? 'text-[#FF8A75] font-semibold' : 'text-slate-500'}`}>{s + 1}. {t(s === 2 && isDrillDay ? 'session.stepJustAsk' : STEP_KEYS[s])}</p>
             </div>
           ))}
         </div>
@@ -479,8 +509,40 @@ export default function OneSession({ setActive }) {
         </section>
       )}
 
+      {/* STEP 3 — Just ask drill (drill days, Elevation 2) */}
+      {!state.done && state.step === 2 && isDrillDay && drill && (
+        <section className="rounded-2xl glass p-5 sm:p-6 card-glow space-y-4">
+          <div>
+            <h3 className="text-lg font-bold text-white flex items-center gap-2"><HelpCircle size={18} className="text-teal-300" /> {t('session.justAskTitle')}</h3>
+            <p className="text-xs text-slate-400">{t('session.justAskMeta', { level: drill.level })}</p>
+          </div>
+          <p className="text-white text-lg">{drill.scenario}</p>
+          <p className="text-sm text-slate-300">{t('session.justAskWord', { en: drill.en })}</p>
+          <div className="grid gap-2">
+            {drill.options.map((opt, i) => {
+              const picked = state.justAskPicked
+              const chosen = picked === i
+              return (
+                <button key={i} onClick={() => pickDrill(i)}
+                  className={`text-left px-4 py-3 rounded-xl border transition ${picked !== null && picked !== undefined && i === drill.correct ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-200' : chosen ? 'bg-rose-500/15 border-rose-500/50 text-rose-200' : 'bg-bun-700/40 border-bun-600/30 text-slate-200 hover:bg-bun-700/60'}`}>
+                  <span className="text-lg font-bold">{opt.jp}</span>
+                  <span className="ml-2 text-sm opacity-80">{opt.reading}</span>
+                </button>
+              )
+            })}
+          </div>
+          {(state.justAskPicked !== null && state.justAskPicked !== undefined) && (
+            <div className="space-y-3">
+              <p className="text-sm font-semibold text-white">{drill.question}</p>
+              <p className="text-sm text-slate-300">{drill.why}</p>
+              <button onClick={finish} className="w-full py-3 rounded-xl bg-[#FF6B57] hover:bg-[#FF7F6E] text-white font-semibold flex items-center justify-center gap-2 transition">{t('session.finish')} <ChevronRight size={17} /></button>
+            </div>
+          )}
+        </section>
+      )}
+
       {/* STEP 3 — one listening bite */}
-      {!state.done && state.step === 2 && (
+      {!state.done && state.step === 2 && !isDrillDay && (
         <section className="rounded-2xl glass p-5 sm:p-6 card-glow space-y-4">
           <div>
             <h3 className="text-lg font-bold text-white flex items-center gap-2"><Headphones size={18} className="text-teal-300" /> {t('session.listeningTitle')}</h3>
