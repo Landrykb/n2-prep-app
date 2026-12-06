@@ -162,6 +162,7 @@ function DeckCard({ row, index, total, onNext, t }) {
                     <span key={i} className="flex items-baseline gap-1.5">
                       {i > 0 && <span className="text-slate-500">+</span>}
                       <span className="text-xl font-bold text-white">{p.glyph}</span>
+                      {p.reading && <span className="text-xs text-[#FFA08D]">{p.reading}</span>}
                       {p.name && <span className="text-xs text-slate-400">{p.name}</span>}
                     </span>
                   ))}
