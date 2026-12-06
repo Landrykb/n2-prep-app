@@ -44,6 +44,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { brand } from './lib/brand.js'
+import { CORE_VERBS, verbWebFor } from './lib/verbWeb.js'
 import { downloadAllLocalData } from './lib/accountDeletion.js'
 import { subscribeStateSync, isFirstSyncPending } from './lib/stateSync.js'
 import { useAuth } from './hooks/useAuth.js'
@@ -670,6 +671,7 @@ function Lessons() {
   const { t } = useLanguage()
   const [mode, setMode] = useState('kanji')
   const [kanjiBrowse, setKanjiBrowse] = useState('level')
+  const [grammarBrowse, setGrammarBrowse] = useState('patterns')
   const [activeItem, setActiveItem] = useState(null)
   const [showBack, setShowBack] = useState(false)
   const [kanjiLevel, setKanjiLevel] = useState('N2')
@@ -739,6 +741,26 @@ function Lessons() {
         </div>
       )}
 
+      {mode === 'grammar' && !activeItem && (
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-slate-500">{t('lessons.browse')}</span>
+          <div className="flex gap-1.5">
+            {[['patterns', 'lessons.browsePatterns'], ['verbweb', 'lessons.browseVerbWeb']].map(([b, labelKey]) => (
+              <button
+                key={b}
+                onClick={() => setGrammarBrowse(b)}
+                aria-pressed={grammarBrowse === b}
+                className={`px-2.5 py-1 rounded-full text-xs font-medium border transition ${
+                  grammarBrowse === b ? 'bg-[#FF6B57] text-white border-[#FF6B57]' : 'bg-bun-800 text-slate-400 border-bun-600/40 hover:text-white'
+                }`}
+              >
+                {t(labelKey)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {mode === 'kanji' && !activeItem && kanjiBrowse === 'level' && (
         <div className="flex items-center gap-2">
           <span className="text-xs text-slate-500">{t('lessons.level')}</span>
@@ -772,6 +794,8 @@ function Lessons() {
         </div>
       ) : mode === 'kanji' && kanjiBrowse === 'parts' ? (
         <ComponentSearch onOpenKanji={openFromParts} />
+      ) : mode === 'grammar' && grammarBrowse === 'verbweb' ? (
+        <VerbWeb onOpen={(lesson) => { setActiveItem(lesson); setShowBack(false) }} />
       ) : (
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {list.map((item, i) => (
@@ -873,6 +897,46 @@ function KanjiDetail({ item, showBack, setShowBack }) {
             </div>
           )}
         </div>
+      </div>
+    </div>
+  )
+}
+
+// The verb web (Elevation 4, issue #32): pick one core verb and
+// see every pattern it can carry, assembled from the lesson's
+// own form spec by src/lib/verbWeb.js. Rows open the existing
+// GrammarDetail — the web is a second way INTO the same bank,
+// not a second bank.
+function VerbWeb({ onOpen }) {
+  const { t } = useLanguage()
+  const [verb, setVerb] = useState(CORE_VERBS[0])
+  const rows = verbWebFor(verb, grammarLessons)
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-xs text-slate-500 mr-1">{t('lessons.verbWebPick')}</span>
+        {CORE_VERBS.map((v) => (
+          <button
+            key={v.dict}
+            onClick={() => setVerb(v)}
+            aria-pressed={verb.dict === v.dict}
+            className={`px-2.5 py-1 rounded-full text-xs font-medium border transition ${
+              verb.dict === v.dict ? 'bg-[#FF6B57] text-white border-[#FF6B57]' : 'bg-bun-800 text-slate-400 border-bun-600/40 hover:text-white'
+            }`}
+          >
+            {v.dict} <span className="opacity-70">{v.reading}</span>
+          </button>
+        ))}
+      </div>
+      <p className="text-xs text-slate-500">{t('lessons.verbWebIntro', { verb: verb.dict, count: rows.length, total: grammarLessons.length })}</p>
+      <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        {rows.map(({ lesson, assembled }) => (
+          <button key={lesson.pattern} onClick={() => onOpen(lesson)} className="text-left rounded-2xl bg-[#151129] border border-white/5 p-5 hover:border-[#FF6B57]/30 transition group">
+            <p className="text-2xl font-bold text-white mb-1">{assembled}</p>
+            <p className="text-sm text-slate-300 font-medium">{lesson.pattern} — {lesson.meaning}</p>
+            <p className="text-xs text-slate-500 mt-2 line-clamp-2">{lesson.scene}</p>
+          </button>
+        ))}
       </div>
     </div>
   )
