@@ -82,6 +82,44 @@ export async function markCardForgot(row) {
 
 const dataCache = new Map()
 
+let hooksPromise = null
+/** Authored one-line memory hooks (Elevation 1, issue #26). */
+export function loadKanjiHooks() {
+  if (!hooksPromise) {
+    hooksPromise = fetch('/data/kanjidb/hooks.json')
+      .then((r) => (r.ok ? r.json() : {}))
+      .catch(() => ({}))
+  }
+  return hooksPromise
+}
+
+const shortMeaning = (m) => {
+  if (!m) return ''
+  let s = String(m).split(/[,;]/)[0].trim()
+  if (s.length > 16) s = s.slice(0, 16).replace(/\s+\S*$/, '')
+  return s
+}
+
+/**
+ * The kanji's top-level components from its (expanded) KanjiVG
+ * tree: [{ glyph, name }] — the make-up strip. Mirrors the
+ * derivation in the card renderer (card-render.py top_parts);
+ * keep the two in step.
+ */
+export function topParts(tree, indexRows) {
+  if (!tree?.children?.length) return []
+  const meaningOf = new Map((indexRows || []).map((r) => [r[0], shortMeaning(r[4])]))
+  const out = []
+  for (const k of tree.children) {
+    let glyph = k.element || ''
+    if (!glyph) glyph = (k.children || []).map((c) => c.element || '').join('')
+    if (!glyph) continue
+    out.push({ glyph, name: meaningOf.get(glyph) || '' })
+    if (out.length >= 3) break
+  }
+  return out
+}
+
 /**
  * Everything a card face needs: { on, kun, meaning, paths,
  * words: [{ word, reading, meaning }] } — the same sources the
@@ -90,10 +128,11 @@ const dataCache = new Map()
  */
 export async function loadKanjiCardData(char) {
   if (dataCache.has(char)) return dataCache.get(char)
-  const [index, strokes, wordIndex] = await Promise.all([
+  const [index, strokes, wordIndex, hooks] = await Promise.all([
     loadKanjiIndex().catch(() => []),
     getKanjiStrokes(char).catch(() => null),
     loadWordSearchIndex().catch(() => null),
+    loadKanjiHooks().catch(() => ({})),
   ])
   const row = (index || []).find((r) => r[0] === char)
   const meta = row ? expandIndexRow(row) : null
@@ -120,6 +159,8 @@ export async function loadKanjiCardData(char) {
     kun: meta?.kun || '',
     meaning: meta?.meaning || '',
     paths: strokes?.paths || [],
+    parts: topParts(strokes?.tree, index),
+    hook: hooks?.[char] || '',
     words,
   }
   dataCache.set(char, data)
