@@ -3188,9 +3188,19 @@ serve(async (req: Request) => {
       if (!res?.ok) return 'failed'
       const sends = row.sends + 1
       const firstSeen = new Date(row.first_seen_at).getTime()
-      const nextDue = sends < CARD_ECHO_HOURS.length
-        ? new Date(firstSeen + CARD_ECHO_HOURS[sends] * 3600_000).toISOString()
-        : new Date(firstSeen + 365 * 24 * 3600_000).toISOString()
+      // Desync jitter (owner fix, 2026-12-07): the schedule
+      // anchors on first_seen_at, so a cohort registered
+      // together came due at the SAME timestamp — a burst,
+      // then weeks of silence. Each card now carries a
+      // stable per-kanji offset worth up to 10% of its
+      // step (added, never subtracted: spacing is a
+      // minimum), so cards that start together drift
+      // apart at the long steps and never re-bunch.
+      const stepH = sends < CARD_ECHO_HOURS.length ? CARD_ECHO_HOURS[sends] : 365 * 24
+      let kh = 0
+      for (const ch of row.kanji) kh = (kh * 31 + (ch.codePointAt(0) ?? 0)) >>> 0
+      const jitterH = (kh % 1000) / 1000 * stepH * 0.1
+      const nextDue = new Date(firstSeen + (stepH + jitterH) * 3600_000).toISOString()
       await supabaseAdmin.from('kanji_cards')
         .update({ sends, next_due_at: nextDue, last_sent_at: new Date().toISOString() })
         .eq('user_id', row.user_id).eq('kanji', row.kanji)
@@ -3227,7 +3237,27 @@ serve(async (req: Request) => {
             .lte('next_due_at', new Date().toISOString())
             .lt('sends', CARD_ECHO_HOURS.length)
             .order('next_due_at', { ascending: true }).limit(4)
-          for (const row of (due ?? []) as CardRow[]) {
+          let rows = (due ?? []) as CardRow[]
+          if (!rows.length) {
+            // Daily floor (owner fix, 2026-12-07): when
+            // nothing is due and no card has gone out
+            // today, pull the nearest upcoming card
+            // forward — one card — so the deck never
+            // goes silent while showings remain. The
+            // long echo steps otherwise align into
+            // whole cardless weeks.
+            const dayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: tz })
+            const sentToday = lastSent > 0 && dayFmt.format(new Date(lastSent)) === dayFmt.format(new Date())
+            if (!sentToday) {
+              const { data: next } = await supabaseAdmin.from('kanji_cards')
+                .select('user_id, kanji, sends, first_seen_at')
+                .eq('user_id', link.user_id)
+                .lt('sends', CARD_ECHO_HOURS.length)
+                .order('next_due_at', { ascending: true }).limit(1)
+              rows = (next ?? []) as CardRow[]
+            }
+          }
+          for (const row of rows) {
             await sendKanjiCard(Number(link.chat_id), row)
           }
         } catch (err) {
