@@ -4,7 +4,7 @@ import {
   CheckCircle2, XCircle, RotateCcw, Bot, AlertTriangle, Headphones, Timer,
 } from 'lucide-react'
 import { useAuth } from '../hooks/useAuth.js'
-import { buildMockExam, flattenSection, scoreExam, TYPE_LABEL, MOCK_LENGTHS } from '../lib/mockExam.js'
+import { buildMockExam, flattenSection, scoreExam, TYPE_LABEL, MOCK_LENGTHS, typeAnatomy } from '../lib/mockExam.js'
 import { loadDictionary } from '../lib/dictionary.js'
 import { loadDiagnosis } from '../lib/profile.js'
 
@@ -453,6 +453,33 @@ function ScoreBar({ label, value, max = 60 }) {
 
 function ResultsView({ result, setActive, askAi, onRetake }) {
   const { scaled, passed, byType, wrong, exam, answers, attempt } = result
+  const anatomy = typeAnatomy(exam)
+  // Trap anatomy (Elevation 3): how each type in this paper is
+  // built. Counts come from typeAnatomy (this paper's own
+  // questions); the construction claims are true of the
+  // generator. Nothing here describes past JLPT papers.
+  const anatomyLine = (w) => {
+    const a = anatomy[w.type]
+    if (!a) return null
+    switch (w.type) {
+      case '漢字読み':
+        return `How it's built: every choice is a real reading of a real word — and in ${a.sameShape} of ${a.total}, all four readings sit within one character of the answer's length, close enough to look right.`
+      case '表記':
+        return `How it's built: every choice is a real word — and in ${a.sameShape} of ${a.total}, all four words sit within one kanji of the answer's length, close enough to look right.`
+      case '文脈規定・言い換え':
+        return `How it's built: in ${a.withContext} of ${a.total} the word came inside a sentence; the rest asked cold. Every wrong choice is the real meaning of another word.`
+      case '文法形式':
+        return `How it's built: all four choices are real patterns from the 165-pattern bank. Each wrong one is correct Japanese — in a different sentence.`
+      case '文の組み立て':
+        return `How it's built: the pieces are fixed; only one order keeps every particle honest. The wrong orders are assembled from the same pieces.`
+      case '読解':
+        return `How it's built: this paper's ${a.total} reading questions hang on ${a.passages} passage${a.passages === 1 ? '' : 's'} — one misread paragraph costs several answers at once.`
+      case '聴解':
+        return `How it's built: the script stays hidden until the review. In the real hall there is no replay — train the first listen.`
+      default:
+        return null
+    }
+  }
   const weak = Object.entries(byType)
     .map(([type, t]) => ({ type, ...t, pct: t.total ? Math.round((t.correct / t.total) * 100) : 0 }))
     .sort((a, b) => a.pct - b.pct)
@@ -499,9 +526,11 @@ function ResultsView({ result, setActive, askAi, onRetake }) {
                   </button>
                 )}
               </div>
+              {anatomyLine(w) && <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">{anatomyLine(w)}</p>}
             </div>
           ))}
         </div>
+        <p className="text-[11px] text-slate-500 mt-4">Anatomy counted from this paper and Yonde's own question bank — not from past JLPT papers.</p>
       </div>
 
       <div className="rounded-3xl glass p-6 card-glow">
