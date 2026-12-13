@@ -131,7 +131,26 @@ export function topParts(tree, indexRows) {
   const out = []
   for (const k of tree.children) {
     let glyph = k.element || ''
-    if (!glyph) glyph = (k.children || []).map((c) => c.element || '').join('')
+    if (!glyph) {
+      const kids = (k.children || []).map((c) => c.element || '').filter(Boolean)
+      glyph = kids.join('')
+      // A joined glyph that is not itself a kanji (類's left
+      // side 米大) reads as a fake character with no name:
+      // split it into its real parts (owner screenshot,
+      // 2026-12-14). Mirrors the renderer.
+      if (glyph && !meaningOf.has(glyph) && kids.length > 1) {
+        for (const kid of kids) {
+          out.push({
+            glyph: kid,
+            reading: readingOf.get(kid) || '',
+            name: meaningOf.get(kid) || '',
+            sound: false,
+          })
+        }
+        if (out.length >= 3) break
+        continue
+      }
+    }
     if (!glyph) continue
     out.push({
       glyph,
@@ -144,7 +163,7 @@ export function topParts(tree, indexRows) {
     })
     if (out.length >= 3) break
   }
-  return out
+  return out.slice(0, 3)
 }
 
 /**
@@ -194,11 +213,24 @@ export async function loadKanjiCardData(char) {
       if (words.length >= 3) break
     }
   }
+  // Stroke indices of the sound part, for the question
+  // face highlight (issue #43, the reel's red part).
+  const hotStrokes = []
+  const phonChild = (strokes?.tree?.children || []).find((k) => k.phon)
+  if (phonChild) {
+    const stack = [phonChild]
+    while (stack.length) {
+      const node = stack.pop()
+      hotStrokes.push(...(node.strokes || []))
+      stack.push(...(node.children || []))
+    }
+  }
   const data = {
     on: meta?.on || '',
     kun: meta?.kun || '',
     meaning: meta?.meaning || '',
     paths: strokes?.paths || [],
+    hotStrokes,
     parts: topParts(strokes?.tree, index),
     hook: hooks?.[char] || '',
     soundKey: soundKeys?.[char] || null,

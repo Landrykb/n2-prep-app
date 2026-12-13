@@ -6,9 +6,12 @@ import {
   CARD_TOTAL,
   fetchKanjiCards,
   loadKanjiCardData,
+  loadSoundKeys,
   markCardForgot,
   markCardShown,
 } from '../lib/kanjiCards.js'
+import { gradeReading, kataToHira } from '../lib/cardQuiz.js'
+import TtsButton from './TtsButton.jsx'
 
 // Kanji flash cards (Doc 16, 2026-11-15) — the app door of
 // the Telegram deck. Same rows, same echo schedule: the
@@ -20,7 +23,7 @@ const INK = '#F5F2EA'
 const DONE = '#787C96'
 const CORAL = '#FF6B57'
 
-function Glyph({ paths, char, size = 220, upto = null, hot = false }) {
+function Glyph({ paths, char, size = 220, upto = null, hot = false, hotStrokes = null }) {
   const shown = upto == null ? paths : paths.slice(0, upto)
   if (!paths.length) {
     return (
@@ -32,6 +35,7 @@ function Glyph({ paths, char, size = 220, upto = null, hot = false }) {
       </span>
     )
   }
+  const hotSet = hotStrokes?.length ? new Set(hotStrokes) : null
   return (
     <svg viewBox="0 0 109 109" width={size} height={size} aria-hidden="true">
       {shown.map((d, i) => (
@@ -39,7 +43,11 @@ function Glyph({ paths, char, size = 220, upto = null, hot = false }) {
           key={i}
           d={d}
           fill="none"
-          stroke={hot && i === shown.length - 1 ? CORAL : upto == null ? INK : DONE}
+          stroke={
+            hotSet
+              ? hotSet.has(i) ? CORAL : INK
+              : hot && i === shown.length - 1 ? CORAL : upto == null ? INK : DONE
+          }
           strokeWidth={upto == null ? 3.4 : 5}
           strokeLinecap="round"
           strokeLinejoin="round"
@@ -83,10 +91,12 @@ function WordRow({ entry, char, t }) {
   )
 }
 
-function DeckCard({ row, index, total, onNext, t }) {
+function DeckCard({ row, index, total, familyLabel, onNext, t }) {
   const [face, setFace] = useState('question')
   const [data, setData] = useState(null)
   const [shownRow, setShownRow] = useState(row)
+  const [answer, setAnswer] = useState('')
+  const [verdict, setVerdict] = useState(null)
   const shownOnce = useRef(false)
 
   // A presentation counts as the showing — the same moment
@@ -100,10 +110,22 @@ function DeckCard({ row, index, total, onNext, t }) {
     loadKanjiCardData(row.kanji).then(setData)
   }, [row])
 
-  const forgot = async () => {
-    await markCardForgot(shownRow)
-    onNext()
+  // Read it, do not grade yourself (issue #43): the typed
+  // hiragana is graded; a miss repeats the step in a few
+  // hours, exactly like the bot. Show answer is the escape
+  // and counts as a miss.
+  const resolve = async (text) => {
+    const graded = text !== null && data
+      ? gradeReading(text, data.on, data.kun)
+      : { correct: false }
+    setVerdict(graded.correct)
+    setFace('answer')
+    if (!graded.correct) await markCardForgot(shownRow)
   }
+  const primaryReading = data
+    ? kataToHira(String(data.on || '').split('・')[0].trim())
+      || String(data.kun || '').split('・')[0].replace(/[()]/g, '').trim()
+    : ''
 
   return (
     <div className="space-y-5">
@@ -111,14 +133,20 @@ function DeckCard({ row, index, total, onNext, t }) {
         {t('cards.progress', { current: index + 1, total })}
         {' · '}
         {row.kanji} · {shownRow.sends}/{CARD_TOTAL}
+        {familyLabel ? ` · ${familyLabel}` : ''}
       </p>
       {face === 'question' ? (
-        <div className="space-y-6 pt-2">
+        <div className="space-y-5 pt-2">
           <div className="flex justify-center">
-            <Glyph paths={data?.paths ?? []} char={row.kanji} size={250} />
+            <Glyph
+              paths={data?.paths ?? []}
+              char={row.kanji}
+              size={250}
+              hotStrokes={data?.hotStrokes}
+            />
           </div>
           <p className="text-center text-lg font-bold tracking-wide text-[#FFA08D]">
-            {t('cards.prompt')}
+            {t('cards.readPrompt')}
           </p>
           {data?.soundKey && !data.soundKey.selfBreaks && (
             <p className="text-center text-sm text-slate-400">
@@ -128,9 +156,26 @@ function DeckCard({ row, index, total, onNext, t }) {
               })}
             </p>
           )}
+          <input
+            value={answer}
+            onChange={(e) => setAnswer(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && answer.trim()) resolve(answer)
+            }}
+            placeholder={t('cards.answerPlaceholder')}
+            autoCapitalize="none"
+            autoCorrect="off"
+            className="w-full rounded-xl border border-white/15 bg-white/5 px-4 py-3 text-center text-xl text-white placeholder:text-base placeholder:text-slate-500"
+          />
           <button
-            onClick={() => setFace('answer')}
+            onClick={() => answer.trim() && resolve(answer)}
             className="w-full rounded-xl bg-[#FF6B57] py-3 text-base font-bold text-white"
+          >
+            {t('cards.check')}
+          </button>
+          <button
+            onClick={() => resolve(null)}
+            className="w-full py-1 text-sm font-medium text-slate-400"
           >
             {t('cards.showAnswer')}
           </button>
@@ -140,8 +185,15 @@ function DeckCard({ row, index, total, onNext, t }) {
           <div className="flex justify-center">
             <Glyph paths={data?.paths ?? []} char={row.kanji} size={170} />
           </div>
+          {verdict !== null && (
+            <p className={`text-center text-base font-bold ${verdict ? 'text-emerald-300' : 'text-[#FFA08D]'}`}>
+              {verdict
+                ? t('cards.correct', { reading: primaryReading })
+                : t('cards.readsBack', { reading: primaryReading })}
+            </p>
+          )}
           {(data?.on || data?.kun) && (
-            <p className="text-center text-xl text-white">
+            <p className="flex items-center justify-center gap-2 text-center text-xl text-white">
               {data?.on && (
                 <>
                   <span className="mr-2 text-xs font-bold text-[#FFA08D]">{t('cards.on')}</span>
@@ -154,6 +206,7 @@ function DeckCard({ row, index, total, onNext, t }) {
                   {data.kun}
                 </>
               )}
+              {primaryReading && <TtsButton text={primaryReading} />}
             </p>
           )}
           {data?.meaning && (
@@ -238,20 +291,12 @@ function DeckCard({ row, index, total, onNext, t }) {
               ))}
             </div>
           )}
-          <div className="flex gap-3 pt-1">
-            <button
-              onClick={onNext}
-              className="flex-1 rounded-xl bg-[#FF6B57] py-3 text-base font-bold text-white"
-            >
-              {t('cards.gotIt')}
-            </button>
-            <button
-              onClick={forgot}
-              className="flex-1 rounded-xl border border-white/15 py-3 text-base font-semibold text-slate-200"
-            >
-              {t('cards.forgotIt')}
-            </button>
-          </div>
+          <button
+            onClick={onNext}
+            className="w-full rounded-xl bg-[#FF6B57] py-3 text-base font-bold text-white"
+          >
+            {t('cards.next')}
+          </button>
         </div>
       )}
     </div>
@@ -265,6 +310,7 @@ export default function KanjiCards() {
   const [deck, setDeck] = useState([])
   const [index, setIndex] = useState(0)
   const [reviewed, setReviewed] = useState(0)
+  const [familyLabels, setFamilyLabels] = useState({})
 
   const refresh = useCallback(async () => {
     setSummary(await fetchKanjiCards())
@@ -301,8 +347,38 @@ export default function KanjiCards() {
       }).format(new Date(nextRow.next_due_at))
     : null
 
-  const startReview = () => {
-    setDeck(summary.due)
+  const startReview = async () => {
+    // Family order (issue #43): due cards sharing a sound
+    // part sit together, so the similar sounds are read in
+    // one run. The app cannot register new keepers (inserts
+    // are the bot's), so the batch is the due deck itself,
+    // ordered; Telegram grows the family.
+    const keys = await loadSoundKeys().catch(() => ({}))
+    const due = [...summary.due]
+    const ordered = []
+    const labels = {}
+    const used = new Set()
+    for (const row of due) {
+      if (used.has(row.kanji)) continue
+      ordered.push(row)
+      used.add(row.kanji)
+      const key = keys?.[row.kanji]
+      if (!key) continue
+      const mates = due.filter(
+        (r) => !used.has(r.kanji) && key.members.includes(r.kanji),
+      )
+      if (mates.length) {
+        const label = `${t('cards.soundFamily')} · ${key.part} ${key.reading}`
+        labels[row.kanji] = label
+        for (const mate of mates) {
+          ordered.push(mate)
+          used.add(mate.kanji)
+          labels[mate.kanji] = label
+        }
+      }
+    }
+    setFamilyLabels(labels)
+    setDeck(ordered)
     setIndex(0)
     setReviewed(0)
     setOpen(true)
@@ -385,6 +461,7 @@ export default function KanjiCards() {
               row={deck[index]}
               index={index}
               total={deck.length}
+              familyLabel={familyLabels[deck[index].kanji] || ''}
               onNext={next}
               t={t}
             />

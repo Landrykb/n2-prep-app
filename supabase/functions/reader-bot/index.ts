@@ -10,6 +10,7 @@ import { READ_ALOUD_PASS_SCORE, candidatesInText, firstMissedCandidate, missedSe
 import { HEARD_FLOOR, heardReading, loadHeardDict, matchHeardWords, selectHeardTargets, summariseHeard } from './ambient.ts'
 import { bt, botFittedFooter, botLevelIntro, botTrialUpCopy, languageFromState, languageFromStateRow, voiceResultKeyboard, type BotLang } from './i18n.ts'
 import { BASIC_KANJI } from './kanji-basic.ts'
+import { gradeReading, kataToHira } from './cardQuiz.ts'
 
 // Yonde Reader bot (Doc 16 §6/§7 R0, Doc 12 step 3.6).
 //
@@ -3169,8 +3170,9 @@ serve(async (req: Request) => {
     // reads セイ) only when this kanji keeps that sound; a
     // kanji that breaks its own family hint gets no prime.
     // Fail-open: no data, no hint, the card still sends.
-    let soundKeysCache: Record<string, { part: string; reading: string; selfBreaks: boolean }> | null = null
-    const soundHintFor = async (kanji: string): Promise<string> => {
+    type SoundKey = { part: string; reading: string; members: string; breakers: Array<{ g: string; r: string }>; selfBreaks: boolean }
+    let soundKeysCache: Record<string, SoundKey> | null = null
+    const soundKeyFor = async (kanji: string): Promise<SoundKey | null> => {
       try {
         if (!soundKeysCache) {
           const res = await fetch('https://yonde.bleepx.dev/data/kanjidb/sound-keys.json')
@@ -3180,37 +3182,95 @@ serve(async (req: Request) => {
           // answer would mute hints until the isolate dies.
           if (d?.keys) soundKeysCache = d.keys
         }
-        const k = soundKeysCache?.[kanji]
-        return k && !k.selfBreaks ? ` · sound hint: ${k.part} ${k.reading}` : ''
+        return soundKeysCache?.[kanji] ?? null
       } catch {
-        return ''
+        return null
+      }
+    }
+    const soundHintFor = async (kanji: string): Promise<string> => {
+      const k = await soundKeyFor(kanji)
+      return k && !k.selfBreaks ? `Sound hint: ${k.part} ${k.reading}` : ''
+    }
+
+    // Card readings (issue #43): what the quiz grades
+    // against, fetched from the app origin like the sound
+    // keys. Fail-open: no data, no grading, Show answer
+    // still works.
+    let cardReadingsCache: Record<string, [string, string]> | null = null
+    const readingsFor = async (kanji: string): Promise<[string, string] | null> => {
+      try {
+        if (!cardReadingsCache) {
+          const res = await fetch('https://yonde.bleepx.dev/data/kanjidb/card-readings.json')
+          const d = res.ok ? await res.json() : null
+          if (d?.readings) cardReadingsCache = d.readings
+        }
+        return cardReadingsCache?.[kanji] ?? null
+      } catch {
+        return null
       }
     }
 
-    const sendKanjiCard = async (chatId: number, row: CardRow): Promise<string> => {
-      // Retrieval first (the testing effect): the QUESTION face
-      // goes out — the kanji alone, big — and the learner says
-      // the reading and meaning before tapping Show answer,
-      // which swaps in the full card. Both faces must exist;
-      // a missing one queues a render job instead.
+    // The card quiz (issue #43): read it, do not grade
+    // yourself. One question at a time; the learner replies
+    // in hiragana and the bot grades it. State rides the
+    // learner_state document like the repair ladder. A
+    // pending question never nags: no reminders, and the
+    // next batch simply replaces it.
+    type CardQuiz = { queue: string[]; current: string; messageId: number; total: number; done: number; right: number; familyLabel: string }
+    const loadCardQuiz = async (userId: string): Promise<CardQuiz | null> => {
+      const row = await loadState(userId)
+      const st = (row?.state ?? {}) as Record<string, unknown>
+      const q = st.cardQuiz as CardQuiz | undefined
+      if (!q || typeof q.current !== 'string' || !Array.isArray(q.queue)) return null
+      return q
+    }
+    const saveCardQuiz = async (userId: string, quiz: CardQuiz | null) => {
+      const row = await loadState(userId)
+      const st = (row?.state ?? {}) as Record<string, unknown>
+      const next = { ...st }
+      if (quiz) next.cardQuiz = quiz
+      else delete next.cardQuiz
+      const { error } = await supabaseAdmin
+        .from('learner_state')
+        .upsert({ user_id: userId, state: next, updated_at: new Date().toISOString() }, { onConflict: 'user_id' })
+      if (error) console.error('reader-bot: card quiz state write failed')
+    }
+
+    type QuizCtx = { pos: number; total: number; familyLabel: string }
+    const sendKanjiCard = async (
+      chatId: number,
+      row: CardRow,
+      ctx?: QuizCtx,
+    ): Promise<{ status: string; messageId: number }> => {
+      // Retrieval first (the testing effect): the QUESTION
+      // face goes out, sound part in coral, and the learner
+      // answers with the reading in hiragana (issue #43).
+      // Both faces must exist; a missing one queues a
+      // render job instead.
       const questionUrl = await cardSignedUrl(row.kanji, 'question')
       const answerUrl = questionUrl ? await cardSignedUrl(row.kanji, 'answer') : null
       if (!questionUrl || !answerUrl) {
         await enqueueCardJob(row.user_id, row.kanji)
-        return 'queued'
+        return { status: 'queued', messageId: 0 }
       }
       const hint = await soundHintFor(row.kanji)
+      const head = ctx && ctx.total > 1
+        ? `${row.kanji} · ${row.sends + 1}/${CARD_ECHO_HOURS.length} · ${ctx.familyLabel} · ${ctx.pos} of ${ctx.total}`
+        : `${row.kanji} · ${row.sends + 1}/${CARD_ECHO_HOURS.length}`
+      const caption = [head, 'How do you read this? Reply in hiragana.', hint]
+        .filter(Boolean).join('\n')
       const res = await tg(botToken, 'sendPhoto', {
         chat_id: chatId,
         photo: questionUrl,
-        caption: `${row.kanji} · ${row.sends + 1}/${CARD_ECHO_HOURS.length}${hint}`,
+        caption,
         reply_markup: {
           inline_keyboard: [[
             { text: 'Show answer', callback_data: `cardshow:${row.kanji}` },
           ]],
         },
-      }).catch(() => null) as { ok?: boolean } | null
-      if (!res?.ok) return 'failed'
+      }).catch(() => null) as { ok?: boolean; result?: { message_id?: number } } | null
+      if (!res?.ok) return { status: 'failed', messageId: 0 }
+      const messageId = Number(res.result?.message_id ?? 0)
       const sends = row.sends + 1
       const firstSeen = new Date(row.first_seen_at).getTime()
       // Desync jitter (owner fix, 2026-12-07): the schedule
@@ -3230,7 +3290,133 @@ serve(async (req: Request) => {
         .update({ sends, next_due_at: nextDue, last_sent_at: new Date().toISOString() })
         .eq('user_id', row.user_id).eq('kanji', row.kanji)
       await logEvent(row.user_id, 'kanji_card_sent', { kanji: row.kanji, send: sends })
-      return 'sent'
+      return { status: 'sent', messageId }
+    }
+
+    // Start a quiz batch: first question out, the rest wait
+    // their turn. Family batches carry their label so the
+    // pattern is named while it builds.
+    const startCardQuiz = async (chatId: number, rows: CardRow[], familyLabel: string) => {
+      if (!rows.length) return
+      const first = await sendKanjiCard(chatId, rows[0], {
+        pos: 1, total: rows.length, familyLabel,
+      })
+      if (first.status !== 'sent') return
+      await saveCardQuiz(rows[0].user_id, {
+        queue: rows.slice(1).map((r) => r.kanji),
+        current: rows[0].kanji,
+        messageId: first.messageId,
+        total: rows.length,
+        done: 0,
+        right: 0,
+        familyLabel,
+      })
+    }
+
+    const speakReading = async (chatId: number, reading: string) => {
+      // The sound itself, after the answer (owner,
+      // 2026-12-14): a short voice note of the reading.
+      try {
+        const bytes = await synthesizeSpeechOgg(reading)
+        if (!bytes) return
+        const form = new FormData()
+        form.append('chat_id', String(chatId))
+        form.append('voice', new Blob([bytes], { type: 'audio/ogg' }), 'reading.ogg')
+        await fetch(`https://api.telegram.org/bot${botToken}/sendVoice`, {
+          method: 'POST',
+          body: form,
+        })
+      } catch (err) {
+        console.error('reader-bot: reading voice failed', err)
+      }
+    }
+
+    // Grade one answer (typed, or Show answer as a miss),
+    // swap in the answer face with the verdict, play the
+    // reading, then ask the next kanji in the batch.
+    const resolveCardQuestion = async (
+      chatId: number,
+      userId: string,
+      quiz: CardQuiz,
+      answerText: string | null,
+    ): Promise<boolean> => {
+      const kanji = quiz.current
+      const readings = await readingsFor(kanji)
+      const [on, kun] = readings ?? ['', '']
+      const graded = answerText !== null && readings
+        ? gradeReading(answerText, on, kun)
+        : { correct: false, normalized: '', accepted: [] as string[] }
+      const primary = kataToHira(String(on || '').split('・')[0].trim())
+        || String(kun || '').split('・')[0].replace(/[()]/g, '').trim()
+      const { data: row } = await supabaseAdmin.from('kanji_cards')
+        .select('user_id, kanji, sends, first_seen_at')
+        .eq('user_id', userId).eq('kanji', kanji).maybeSingle()
+      const url = await cardSignedUrl(kanji, 'answer')
+      const verdict = !readings
+        ? `${kanji}`
+        : graded.correct
+          ? `✓ ${kanji} ${primary}`
+          : `${kanji} reads ${primary}. It comes back in a few hours.`
+      if (url && quiz.messageId) {
+        await tg(botToken, 'editMessageMedia', {
+          chat_id: chatId,
+          message_id: quiz.messageId,
+          media: {
+            type: 'photo',
+            media: url,
+            caption: `${verdict} · ${row?.sends ?? ''}/${CARD_ECHO_HOURS.length}`,
+          },
+          reply_markup: { inline_keyboard: [] },
+        }).catch(() => null)
+      }
+      if (!graded.correct && readings && row) {
+        await supabaseAdmin.from('kanji_cards')
+          .update({
+            sends: Math.max(0, row.sends - 1),
+            next_due_at: new Date(Date.now() + 3 * 3600_000).toISOString(),
+          })
+          .eq('user_id', userId).eq('kanji', kanji)
+      }
+      await logEvent(userId, 'kanji_card_sent', {
+        kanji,
+        action: answerText === null ? 'shown' : graded.correct ? 'read-correct' : 'read-wrong',
+        send: row?.sends,
+      })
+      if (primary) await speakReading(chatId, primary)
+      const done = quiz.done + 1
+      const right = (quiz.right ?? 0) + (graded.correct ? 1 : 0)
+      const [nextKanji, ...rest] = quiz.queue
+      if (!nextKanji) {
+        await saveCardQuiz(userId, null)
+        if (quiz.total > 1) {
+          await sendMessage(botToken, chatId, `Batch done: ${right} of ${quiz.total} read right.`)
+        }
+        return true
+      }
+      const { data: nextRow } = await supabaseAdmin.from('kanji_cards')
+        .select('user_id, kanji, sends, first_seen_at')
+        .eq('user_id', userId).eq('kanji', nextKanji).maybeSingle()
+      if (!nextRow) {
+        await saveCardQuiz(userId, null)
+        return true
+      }
+      const sent = await sendKanjiCard(chatId, nextRow as CardRow, {
+        pos: done + 1, total: quiz.total, familyLabel: quiz.familyLabel,
+      })
+      if (sent.status !== 'sent') {
+        await saveCardQuiz(userId, null)
+        return true
+      }
+      await saveCardQuiz(userId, {
+        queue: rest,
+        current: nextKanji,
+        messageId: sent.messageId,
+        total: quiz.total,
+        done,
+        right,
+        familyLabel: quiz.familyLabel,
+      })
+      return true
     }
 
     // The dispatch sweep: every linked learner's due echoes go
@@ -3282,9 +3468,37 @@ serve(async (req: Request) => {
               rows = (next ?? []) as CardRow[]
             }
           }
-          for (const row of rows) {
-            await sendKanjiCard(Number(link.chat_id), row)
+          // Family batch (issue #43): when the lead card
+          // has a sound family, its keepers join the same
+          // batch, registered into the deck if new, so the
+          // similar sounds are read together and the
+          // pattern builds. Asked one at a time.
+          let familyLabel = ''
+          if (rows.length) {
+            const key = await soundKeyFor(rows[0].kanji)
+            if (key && key.members) {
+              familyLabel = `Same sound family · ${key.part} ${key.reading}`
+              const have = new Set(rows.map((r) => r.kanji))
+              const keepers = [...key.members]
+                .filter((k) => !have.has(k))
+                .slice(0, Math.max(0, 4 - rows.length))
+              if (keepers.length) {
+                await registerKanjiCards(link.user_id, keepers)
+                const { data: keeperRows } = await supabaseAdmin.from('kanji_cards')
+                  .select('user_id, kanji, sends, first_seen_at')
+                  .eq('user_id', link.user_id)
+                  .in('kanji', keepers)
+                const byKanji = new Map(
+                  ((keeperRows ?? []) as CardRow[]).map((r) => [r.kanji, r]),
+                )
+                for (const k of keepers) {
+                  const r = byKanji.get(k)
+                  if (r) rows.push(r)
+                }
+              }
+            }
           }
+          await startCardQuiz(Number(link.chat_id), rows, familyLabel)
         } catch (err) {
           console.error('reader-bot: card delivery failed for a learner', err)
         }
@@ -3331,9 +3545,18 @@ serve(async (req: Request) => {
         .select('user_id, kanji, sends, first_seen_at')
         .eq('user_id', link.user_id).eq('kanji', kanji).maybeSingle()
       if (data.startsWith('cardshow:')) {
-        const url = await cardSignedUrl(kanji, 'answer')
-        if (!url || !row) { await answer(''); return }
+        // Show answer is the escape, and it counts as a
+        // miss (issue #43): the reading was not produced.
+        // Inside a quiz it resolves the question and asks
+        // the next; on an old message it just swaps.
         await answer('')
+        const quiz = await loadCardQuiz(link.user_id)
+        if (quiz && quiz.current === kanji) {
+          await resolveCardQuestion(chatId, link.user_id, { ...quiz, messageId }, null)
+          return
+        }
+        const url = await cardSignedUrl(kanji, 'answer')
+        if (!url || !row) return
         await tg(botToken, 'editMessageMedia', {
           chat_id: chatId,
           message_id: messageId,
@@ -3342,12 +3565,7 @@ serve(async (req: Request) => {
             media: url,
             caption: `${kanji} · ${row.sends}/${CARD_ECHO_HOURS.length}`,
           },
-          reply_markup: {
-            inline_keyboard: [[
-              { text: 'Got it', callback_data: `cardgot:${kanji}` },
-              { text: 'Forgot it', callback_data: `cardforgot:${kanji}` },
-            ]],
-          },
+          reply_markup: { inline_keyboard: [] },
         }).catch(() => null)
         return
       }
@@ -3874,6 +4092,15 @@ serve(async (req: Request) => {
         const freeLink = await linkByChat(chatId)
         if (!freeLink) {
           await sendMessage(botToken, chatId, bt(telegramLang(), 'link.explainer'))
+        } else if (text.length <= 16 && !text.includes('\n')
+          && await (async () => {
+            // A short reply while a card question is open
+            // is the reading answer (issue #43).
+            const quiz = await loadCardQuiz(freeLink.user_id)
+            if (!quiz) return false
+            return resolveCardQuestion(chatId, freeLink.user_id, quiz, text)
+          })()) {
+          // graded; the verdict and next question are sent
         } else {
           const freeLang = await langForUser(freeLink.user_id)
           await sendMessage(botToken, chatId, bt(freeLang, 'chat.contextReply'), { reply_markup: continuationKeyboard(freeLang) })
