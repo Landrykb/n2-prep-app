@@ -120,6 +120,14 @@ function DeckCard({ row, index, total, onNext, t }) {
           <p className="text-center text-lg font-bold tracking-wide text-[#FFA08D]">
             {t('cards.prompt')}
           </p>
+          {data?.soundKey && !data.soundKey.selfBreaks && (
+            <p className="text-center text-sm text-slate-400">
+              {t('cards.soundHint', {
+                part: data.soundKey.part,
+                reading: data.soundKey.reading,
+              })}
+            </p>
+          )}
           <button
             onClick={() => setFace('answer')}
             className="w-full rounded-xl bg-[#FF6B57] py-3 text-base font-bold text-white"
@@ -157,18 +165,58 @@ function DeckCard({ row, index, total, onNext, t }) {
                 {t('cards.makeUp')}
               </p>
               {data?.parts?.length > 0 && (
-                <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <p className="flex flex-wrap items-start gap-x-3 gap-y-1">
                   {data.parts.map((p, i) => (
-                    <span key={i} className="flex items-baseline gap-1.5">
-                      {i > 0 && <span className="text-slate-500">+</span>}
-                      <span className="text-xl font-bold text-white">{p.glyph}</span>
-                      {p.name && <span className="text-xs text-slate-400">{p.name}</span>}
+                    <span key={i} className="flex items-start gap-1.5">
+                      {i > 0 && <span className="pt-1 text-slate-500">+</span>}
+                      <span className="flex flex-col">
+                        <span className="flex items-baseline gap-1.5">
+                          <span
+                            className={`text-xl font-bold ${p.sound ? 'text-[#FF6B57]' : 'text-white'}`}
+                          >
+                            {p.glyph}
+                          </span>
+                          {p.reading && <span className="text-xs text-[#FFA08D]">{p.reading}</span>}
+                          {p.name && <span className="text-xs text-slate-400">{p.name}</span>}
+                        </span>
+                        {data.parts.some((q) => q.sound) && (
+                          <span
+                            className={`text-[10px] tracking-wide ${p.sound ? 'text-[#FFA08D]' : 'text-slate-500'}`}
+                          >
+                            {t(p.sound ? 'cards.roleSound' : 'cards.roleMeaning')}
+                          </span>
+                        )}
+                      </span>
                     </span>
                   ))}
                 </p>
               )}
               {data?.hook && (
                 <p className="text-sm leading-relaxed text-[#FFA08D]">{data.hook}</p>
+              )}
+              {data?.soundKey && (
+                <div className="space-y-1 pt-1">
+                  <p className="text-[11px] font-bold tracking-widest text-slate-500">
+                    {t('cards.soundFamily')}
+                    {' · '}
+                    <span className="text-[#FFA08D]">
+                      {data.soundKey.part} {data.soundKey.reading}
+                    </span>
+                  </p>
+                  <p className="flex flex-wrap items-baseline gap-x-3">
+                    <span className="text-xl tracking-[0.2em] text-white">
+                      {data.soundKey.members}
+                    </span>
+                    {data.soundKey.breakers?.map((b) => (
+                      <span key={b.g} className="text-sm text-slate-500">
+                        {b.g} {b.r}
+                      </span>
+                    ))}
+                  </p>
+                  {(data.soundKey.selfBreaks || data.soundKey.breakers?.length > 0) && (
+                    <p className="text-xs italic text-slate-500">{t('cards.hintNotRule')}</p>
+                  )}
+                </div>
               )}
             </div>
           )}
