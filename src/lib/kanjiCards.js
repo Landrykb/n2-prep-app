@@ -102,22 +102,35 @@ const shortMeaning = (m) => {
 
 /**
  * The kanji's top-level components from its (expanded) KanjiVG
- * tree: [{ glyph, name }] — the make-up strip. Mirrors the
+ * tree: [{ glyph, reading, name }]: the make-up strip. Mirrors the
  * derivation in the card renderer (card-render.py top_parts);
  * keep the two in step.
  */
 export function topParts(tree, indexRows) {
   if (!tree?.children?.length) return []
   const meaningOf = new Map((indexRows || []).map((r) => [r[0], shortMeaning(r[4])]))
+  const readingOf = new Map((indexRows || []).map((r) => [r[0], partReading(r)]))
   const out = []
   for (const k of tree.children) {
     let glyph = k.element || ''
     if (!glyph) glyph = (k.children || []).map((c) => c.element || '').join('')
     if (!glyph) continue
-    out.push({ glyph, name: meaningOf.get(glyph) || '' })
+    out.push({ glyph, reading: readingOf.get(glyph) || '', name: meaningOf.get(glyph) || '' })
     if (out.length >= 3) break
   }
   return out
+}
+
+/**
+ * How a component part is read: its first ON reading,
+ * else its first KUN reading with the okurigana
+ * brackets unfolded (か(わる) → かわる). Mirrors
+ * reading_map() in the card renderer; keep in step.
+ */
+export function partReading(row) {
+  const on = String(row?.[2] || '').split('・')[0].trim()
+  if (on) return on
+  return String(row?.[3] || '').split('・')[0].replace(/[()]/g, '').trim()
 }
 
 /**

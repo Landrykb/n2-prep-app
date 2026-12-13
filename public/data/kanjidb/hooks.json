@@ -2,7 +2,7 @@
  "_about": "Memory hooks for kanji cards (Elevation 1, issue #26). One line per kanji tying its top-level components (from the KanjiVG tree) to its meaning. The make-up strip itself is derived from the tree at render time; this file carries only the authored story lines. English v1.",
  "並": "Two even rows standing shoulder to shoulder: lined up in a row.",
  "係": "The person （亻） tied to the thread （系） of the job: the one in charge.",
- "変": "Say it again （亦） and take the late road （夂） — by the end, it has changed.",
+ "変": "Say it again （亦） and take the late road （夂）: by the end, it has changed.",
  "定": "Under one roof （宀）, everything set straight （正）: decided and fixed.",
  "局": "Under the office flag （尸）, phrases （句） get stamped into paperwork: the bureau.",
  "座": "Under the shelter （广）, two people sit on the ground （坐）: take your seat.",

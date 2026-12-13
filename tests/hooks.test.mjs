@@ -47,11 +47,39 @@ for (const ch of keys) {
   const hook = hooks[ch]
   assert.equal(typeof hook, 'string', `${ch}: hook must be a string`)
   assert.ok(hook.length > 20 && hook.length <= 130, `${ch}: hook is one short line (${hook.length} chars)`)
+  assert.ok(!hook.includes('—'), `${ch}: no em dashes in app copy (owner ruling, 2026-12-07)`)
   const tree = treeFor(ch)
   assert.ok(tree, `${ch}: hooked kanji must have a KanjiVG tree`)
   const parts = topParts(tree)
   if (!parts.length) atomic += 1
 }
 assert.ok(atomic <= 2, `at most a couple of atomic kanji in the set, got ${atomic}`)
+
+// Part readings (owner, 2026-12-07: the strip named the parts
+// but never said how they read). The rule, mirrored in
+// kanjiCards.js partReading and card-render.py _part_reading:
+// first ON reading, else first KUN with brackets unfolded.
+const partReading = (row) => {
+  const on = String(row?.[2] || '').split('・')[0].trim()
+  if (on) return on
+  return String(row?.[3] || '').split('・')[0].replace(/[()]/g, '').trim()
+}
+assert.equal(partReading(byChar.get('亦')), 'エキ', '亦 reads エキ')
+assert.equal(partReading(byChar.get('夂')), 'チ', '夂 reads チ')
+assert.equal(partReading(byChar.get('言')), 'ゲン', '言 reads ゲン')
+for (const ch of keys) {
+  for (const p of topParts(treeFor(ch))) {
+    // The reading must resolve exactly when the part's
+    // index row carries reading data. Pure-shape
+    // components (业 inside 並, no index row) and radical
+    // forms whose rows hold no readings (亻) legitimately
+    // carry none; every part WITH data must surface it.
+    if (p.length === 1 && byChar.has(p)) {
+      const row = byChar.get(p)
+      const hasData = Boolean(String(row[2] || '').trim() || String(row[3] || '').trim())
+      assert.equal(partReading(row) !== '', hasData, `${ch}: part ${p} reading resolution must match its index data`)
+    }
+  }
+}
 
 console.log(`hooks: ${keys.length} checks passed (${atomic} atomic)`)
