@@ -457,6 +457,7 @@ export function buildRows() {
       text: p.text,
       source: 'graded',
       extra: [],
+      grammar: p.grammar || null,
     })
   }
   return rows.map((r) => {
@@ -490,10 +491,19 @@ function main() {
   ]
   for (const r of rows) {
     lines.push(
-      'INSERT INTO public.reading_passages (id, band, topic, text, tokens, new_word_candidates, source) VALUES (' +
-        [sqlStr(r.id), sqlStr(r.band), sqlStr(r.topic), sqlStr(r.text), sqlJson(r.tokens), sqlJson(r.candidates), sqlStr(r.source)].join(', ') +
+      'INSERT INTO public.reading_passages (id, band, topic, text, tokens, new_word_candidates, source, grammar) VALUES (' +
+        [sqlStr(r.id), sqlStr(r.band), sqlStr(r.topic), sqlStr(r.text), sqlJson(r.tokens), sqlJson(r.candidates), sqlStr(r.source), r.grammar ? sqlJson(r.grammar) : 'NULL'].join(', ') +
         ') ON CONFLICT (id) DO NOTHING;'
     )
+  }
+  // Grammar backfill (issue #48): rows seeded before the
+  // grammar column existed get their tag; idempotent.
+  for (const r of rows) {
+    if (r.grammar) {
+      lines.push(
+        `UPDATE public.reading_passages SET grammar = ${sqlJson(r.grammar)} WHERE id = ${sqlStr(r.id)} AND grammar IS NULL;`,
+      )
+    }
   }
   lines.push('')
 

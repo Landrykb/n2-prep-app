@@ -1135,7 +1135,7 @@ serve(async (req: Request) => {
 
       const { data: bank, error: bankError } = await supabaseAdmin
         .from('reading_passages')
-        .select('id, band, topic, text, tokens, new_word_candidates, source, voice_file_id')
+        .select('id, band, topic, text, tokens, new_word_candidates, source, voice_file_id, grammar')
       if (bankError || !bank) {
         console.error('reader-bot: passage bank fetch failed')
         await sendMessage(botToken, chatId, bt(lang, 'shelf.empty'), { reply_markup: continuationKeyboard(lang) })
@@ -1553,6 +1553,14 @@ serve(async (req: Request) => {
         '',
         `<blockquote>${renderPassage(String(passage.text), newWords)}</blockquote>`,
         ...(readingsBlock ? ['', readingsBlock] : []),
+        // Grammar highlight (issue #48): the new pattern in
+        // this text, named with its level, like the new
+        // kanji. One pattern, the example sentence verbatim.
+        ...((passage.grammar as { pattern?: string; level?: string; meaning?: string; example?: string } | null)?.pattern
+          ? ['', `<b>Grammar · ${esc(String((passage.grammar as { level?: string }).level ?? ''))} ${esc(String((passage.grammar as { pattern?: string }).pattern))}</b>`,
+            esc(String((passage.grammar as { meaning?: string }).meaning ?? '')),
+            esc(String((passage.grammar as { example?: string }).example ?? ''))]
+          : []),
         '',
         footerText,
         '',
@@ -3625,6 +3633,188 @@ serve(async (req: Request) => {
       }
     }
 
+
+    // ---------- group mode (issue #47, owner 2026-12-15) ----------
+    // Add Yonde to a group; when a card is sent everybody
+    // answers and the group gets a scoreboard. Commands and
+    // button callbacks reach the bot under Telegram's default
+    // group privacy mode, so no BotFather change is needed.
+    // A linked member's group answer also moves their
+    // personal deck: progress translates both ways.
+    const groupScoreboard = async (chatId: number): Promise<string> => {
+      const { data: scores } = await supabaseAdmin.from('group_scores')
+        .select('telegram_id, display_name, correct, total')
+        .eq('chat_id', chatId)
+        .order('correct', { ascending: false })
+        .limit(10)
+      if (!scores?.length) return 'No answers yet. Send /card and everybody taps a reading.'
+      const lines = ['Scoreboard']
+      for (const [i, sc] of scores.entries()) {
+        const pct = sc.total ? Math.round((sc.correct / sc.total) * 100) : 0
+        lines.push(`${i + 1}. ${sc.display_name || 'Learner'} · ${sc.correct}/${sc.total} · ${pct}%`)
+      }
+      return lines.join('\n')
+    }
+
+    const startGroupRound = async (chatId: number, starter: Record<string, unknown>) => {
+      // Kanji choice: the starter's next due family card when
+      // linked, else a rotating sound-family kanji, so the
+      // hint and the trap both teach.
+      const starterId = Number(starter.id)
+      const { data: starterLink } = await supabaseAdmin.from('telegram_links')
+        .select('user_id').eq('chat_id', starterId).maybeSingle()
+      let kanji = ''
+      if (starterLink?.user_id) {
+        const { data: due } = await supabaseAdmin.from('kanji_cards')
+          .select('kanji').eq('user_id', starterLink.user_id)
+          .order('next_due_at', { ascending: true }).limit(12)
+        for (const row of due ?? []) {
+          if (await soundKeyFor(row.kanji)) { kanji = row.kanji; break }
+        }
+        if (!kanji && due?.length) kanji = due[0].kanji
+      }
+      if (!kanji) {
+        const keys = soundKeysCache ? Object.keys(soundKeysCache) : []
+        if (!keys.length) await soundKeyFor('晴')
+        const pool = soundKeysCache ? Object.keys(soundKeysCache) : ['晴']
+        kanji = pool[Math.floor(Date.now() / 3600_000) % pool.length]
+      }
+      const readings = await readingsFor(kanji)
+      if (!readings) {
+        await sendMessage(botToken, chatId, 'The card shelf is warming up. Try /card again in a minute.')
+        return
+      }
+      const key = await soundKeyFor(kanji)
+      const quiz = readingOptions(kanji, readings[0], readings[1],
+        (key?.breakers ?? []).map((b) => b.r), Math.floor(Date.now() / 1000))
+      if (!quiz) return
+      // One live round per group: a new /card closes the old.
+      await supabaseAdmin.from('group_quiz_rounds')
+        .update({ active: false }).eq('chat_id', chatId).eq('active', true)
+      const { data: round } = await supabaseAdmin.from('group_quiz_rounds')
+        .insert({
+          chat_id: chatId, kanji, options: quiz.options,
+          correct_index: quiz.correctIndex, starter_id: starterId,
+        })
+        .select('id').single()
+      if (!round) return
+      const hint = key && !key.selfBreaks ? `\nSound hint: ${key.part} ${key.reading}` : ''
+      const caption = `${kanji} · How do you read this? Everybody tap a reading.${hint}`
+      const keyboard = {
+        inline_keyboard: [
+          ...[0, 2].map((i) => quiz.options.slice(i, i + 2).map((opt, j) => ({
+            text: opt, callback_data: `gans:${round.id}:${i + j}`,
+          }))),
+          [{ text: 'Reveal answer', callback_data: `greveal:${round.id}` }],
+        ],
+      }
+      const url = await cardSignedUrl(kanji, 'question')
+      let messageId = 0
+      if (url) {
+        const res = await tg(botToken, 'sendPhoto', {
+          chat_id: chatId, photo: url, caption, reply_markup: keyboard,
+        }).catch(() => null) as { ok?: boolean; result?: { message_id?: number } } | null
+        messageId = Number(res?.result?.message_id ?? 0)
+      } else {
+        if (starterLink?.user_id) await enqueueCardJob(starterLink.user_id, kanji)
+        const res = await tg(botToken, 'sendMessage', {
+          chat_id: chatId, text: caption, reply_markup: keyboard,
+        }).catch(() => null) as { ok?: boolean; result?: { message_id?: number } } | null
+        messageId = Number(res?.result?.message_id ?? 0)
+      }
+      if (messageId) {
+        await supabaseAdmin.from('group_quiz_rounds')
+          .update({ message_id: messageId }).eq('id', round.id)
+      }
+    }
+
+    const handleGroupCallback = async (cb: Record<string, unknown>) => {
+      const data = String(cb.data ?? '')
+      const from = (cb.from ?? {}) as Record<string, unknown>
+      const msg = (cb.message ?? {}) as Record<string, unknown>
+      const chatId = Number((msg.chat as Record<string, unknown> | undefined)?.id ?? 0)
+      const messageId = Number(msg.message_id ?? 0)
+      const answer = (text: string) =>
+        tg(botToken, 'answerCallbackQuery', { callback_query_id: String(cb.id), text }).catch(() => null)
+      const roundId = data.split(':')[1] ?? ''
+      const { data: round } = await supabaseAdmin.from('group_quiz_rounds')
+        .select('id, chat_id, kanji, options, correct_index, answers, active')
+        .eq('id', roundId).maybeSingle()
+      if (!round || Number(round.chat_id) !== chatId) { await answer(''); return }
+      const options = (round.options ?? []) as string[]
+      const primary = options[Number(round.correct_index)] ?? ''
+
+      if (data.startsWith('greveal:')) {
+        await answer('')
+        if (!round.active) return
+        await supabaseAdmin.from('group_quiz_rounds')
+          .update({ active: false }).eq('id', round.id)
+        const answers = (round.answers ?? {}) as Record<string, { name: string; correct: boolean }>
+        const names = Object.values(answers)
+        const right = names.filter((a) => a.correct).length
+        const verdict = `${round.kanji} reads ${primary}. ${right} of ${names.length} got it.`
+        const url = await cardSignedUrl(round.kanji, 'answer')
+        if (url && messageId) {
+          await tg(botToken, 'editMessageMedia', {
+            chat_id: chatId, message_id: messageId,
+            media: { type: 'photo', media: url, caption: verdict },
+            reply_markup: { inline_keyboard: [] },
+          }).catch(() => null)
+        } else if (messageId) {
+          await tg(botToken, 'editMessageText', {
+            chat_id: chatId, message_id: messageId, text: verdict,
+            reply_markup: { inline_keyboard: [] },
+          }).catch(() => null)
+        }
+        await sendMessage(botToken, chatId, await groupScoreboard(chatId))
+        return
+      }
+
+      // gans: a tapped reading. One answer per member; the
+      // toast verdict is private to the tapper.
+      const idx = Number(data.split(':')[2])
+      const telegramId = Number(from.id)
+      const name = String(from.first_name ?? from.username ?? 'Learner')
+      if (!round.active) { await answer('This round is closed. Send /card for the next.'); return }
+      const answers = { ...((round.answers ?? {}) as Record<string, unknown>) }
+      if (answers[String(telegramId)]) { await answer('Already locked in.'); return }
+      const correct = idx === Number(round.correct_index)
+      answers[String(telegramId)] = { name, idx, correct }
+      await supabaseAdmin.from('group_quiz_rounds')
+        .update({ answers }).eq('id', round.id)
+      const { data: score } = await supabaseAdmin.from('group_scores')
+        .select('correct, total').eq('chat_id', chatId).eq('telegram_id', telegramId).maybeSingle()
+      await supabaseAdmin.from('group_scores').upsert({
+        chat_id: chatId, telegram_id: telegramId, display_name: name,
+        correct: (score?.correct ?? 0) + (correct ? 1 : 0),
+        total: (score?.total ?? 0) + 1,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'chat_id,telegram_id' })
+      await answer(correct ? `✓ ${round.kanji} ${primary}` : `✗ ${round.kanji} reads ${primary}`)
+      // Progress translates: a linked member's personal deck
+      // moves with their group answer.
+      const { data: link } = await supabaseAdmin.from('telegram_links')
+        .select('user_id').eq('chat_id', telegramId).maybeSingle()
+      if (link?.user_id) {
+        await registerKanjiCards(link.user_id, [round.kanji])
+        const { data: card } = await supabaseAdmin.from('kanji_cards')
+          .select('sends, first_seen_at').eq('user_id', link.user_id)
+          .eq('kanji', round.kanji).maybeSingle()
+        if (card && !correct) {
+          await supabaseAdmin.from('kanji_cards')
+            .update({
+              sends: Math.max(0, card.sends - 1),
+              next_due_at: new Date(Date.now() + 3 * 3600_000).toISOString(),
+            })
+            .eq('user_id', link.user_id).eq('kanji', round.kanji)
+        }
+        await logEvent(link.user_id, 'kanji_card_sent', {
+          kanji: round.kanji,
+          action: correct ? 'group-correct' : 'group-wrong',
+        })
+      }
+    }
+
     // ---------- morning dispatch (R1) ----------
     // Fired by pg_cron (READER_CRON_SECRET header — authorised in
     // the route check above, before the webhook secret is even
@@ -3877,6 +4067,8 @@ serve(async (req: Request) => {
         try { await handleLevel(cb) } catch (err) { console.error('reader-bot: level failed', err) }
       } else if (String(cb.data ?? '').startsWith('fit:')) {
         try { await handleFeedback(cb) } catch (err) { console.error('reader-bot: feedback failed', err) }
+      } else if (String(cb.data ?? '').startsWith('gans:') || String(cb.data ?? '').startsWith('greveal:')) {
+        try { await handleGroupCallback(cb) } catch (err) { console.error('reader-bot: group callback failed', err) }
       } else if (String(cb.data ?? '').startsWith('card')) {
         try { await handleCardCallback(cb) } catch (err) { console.error('reader-bot: card callback failed', err) }
       } else if (cb.id) {
@@ -3888,7 +4080,27 @@ serve(async (req: Request) => {
     const msg = update.message as Record<string, unknown> | undefined
     const chat = (msg?.chat ?? {}) as Record<string, unknown>
     const from = (msg?.from ?? {}) as Record<string, unknown>
-    // Reader is a private-chat surface; group chats are ignored politely.
+    // Group mode (issue #47): /card starts a round everybody
+    // answers, /score shows the scoreboard. Everything else
+    // in a group is ignored politely.
+    if (msg && (chat.type === 'group' || chat.type === 'supergroup')) {
+      const gText = typeof msg.text === 'string' ? msg.text.trim() : ''
+      const gCmd = gText.split(/\s+/)[0].split('@')[0].toLowerCase()
+      try {
+        if (gCmd === '/card' || gCmd === '/quiz') {
+          await startGroupRound(Number(chat.id), from)
+        } else if (gCmd === '/score') {
+          await sendMessage(botToken, Number(chat.id), await groupScoreboard(Number(chat.id)))
+        } else if (gCmd === '/start' || gCmd === '/help') {
+          await sendMessage(botToken, Number(chat.id),
+            'Yonde group quiz. Send /card and everybody taps a reading. /score shows the scoreboard. Link your account in a private chat with me and group answers also move your personal deck.')
+        }
+      } catch (err) {
+        console.error('reader-bot: group command failed', err)
+      }
+      return json({ ok: true })
+    }
+    // Reader is a private-chat surface; other chats are ignored politely.
     if (!msg || chat.type !== 'private') {
       return json({ ok: true })
     }

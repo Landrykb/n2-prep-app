@@ -548,7 +548,7 @@ export default function Reader({ setActive, onSignIn }) {
 
         const { data: bank, error: bankError } = await supabase
           .from('reading_passages')
-          .select('id, band, topic, text, tokens, new_word_candidates, source')
+          .select('id, band, topic, text, tokens, new_word_candidates, source, grammar')
         if (bankError || !bank) { if (!cancelled) setPhase('error'); return }
 
         // The 14-day exclusion, read from the learner's passage_sent
@@ -1327,6 +1327,21 @@ export default function Reader({ setActive, onSignIn }) {
               <h2 className="text-base font-bold text-white leading-snug">{t('reader.dugUp', { topic: pick.passage.topic || t('reader.defaultTopic'), band: pick.passage.band })}</h2>
             </div>
             <PassageText text={pick.passage.text} newWords={pick.newWords} highlightWord={pulseWord} />
+            {/* Grammar highlight (issue #48): the new pattern
+                in this text, named with its level, like the
+                new kanji. */}
+            {pick.passage.grammar?.pattern && (
+              <div className="rounded-2xl border border-white/10 bg-white/5 p-4 space-y-1">
+                <p className="text-sm font-bold text-white">
+                  <span className="mr-2 rounded-md bg-[#FF6B57] px-1.5 py-0.5 text-xs font-bold text-white">
+                    {pick.passage.grammar.level}
+                  </span>
+                  {pick.passage.grammar.pattern}
+                </p>
+                <p className="text-sm text-slate-300">{pick.passage.grammar.meaning}</p>
+                <p className="text-sm text-slate-400">{pick.passage.grammar.example}</p>
+              </div>
+            )}
             {/* The listen step (audit P2-6): the bot sends a voice
                 note with every passage; the web surface had no way
                 to hear the passage at all. Same order as the bot:
