@@ -10,7 +10,7 @@ import { READ_ALOUD_PASS_SCORE, candidatesInText, firstMissedCandidate, missedSe
 import { HEARD_FLOOR, heardReading, loadHeardDict, matchHeardWords, selectHeardTargets, summariseHeard } from './ambient.ts'
 import { bt, botFittedFooter, botLevelIntro, botTrialUpCopy, languageFromState, languageFromStateRow, voiceResultKeyboard, type BotLang } from './i18n.ts'
 import { BASIC_KANJI } from './kanji-basic.ts'
-import { gradeReading, kataToHira } from './cardQuiz.ts'
+import { gradeReading, kataToHira, readingOptions } from './cardQuiz.ts'
 
 // Yonde Reader bot (Doc 16 §6/§7 R0, Doc 12 step 3.6).
 //
@@ -1603,6 +1603,7 @@ serve(async (req: Request) => {
       // Event names (Doc 16 §8): passage_sent is the R0 send event;
       // reading_opened belongs to the R1 Mini App and is NOT logged here.
       await logEvent(link.user_id, 'passage_sent', {
+        surface: 'telegram',
         passageId: String(passage.id),
         band: String(passage.band),
         ratio: Math.round(picked.ratio * 1000) / 1000,
@@ -3216,7 +3217,7 @@ serve(async (req: Request) => {
     // learner_state document like the repair ladder. A
     // pending question never nags: no reminders, and the
     // next batch simply replaces it.
-    type CardQuiz = { queue: string[]; current: string; messageId: number; total: number; done: number; right: number; familyLabel: string }
+    type CardQuiz = { queue: string[]; current: string; messageId: number; total: number; done: number; right: number; familyLabel: string; options?: string[] }
     const loadCardQuiz = async (userId: string): Promise<CardQuiz | null> => {
       const row = await loadState(userId)
       const st = (row?.state ?? {}) as Record<string, unknown>
@@ -3241,7 +3242,7 @@ serve(async (req: Request) => {
       chatId: number,
       row: CardRow,
       ctx?: QuizCtx,
-    ): Promise<{ status: string; messageId: number }> => {
+    ): Promise<{ status: string; messageId: number; options: string[] }> => {
       // Retrieval first (the testing effect): the QUESTION
       // face goes out, sound part in coral, and the learner
       // answers with the reading in hiragana (issue #43).
@@ -3251,25 +3252,43 @@ serve(async (req: Request) => {
       const answerUrl = questionUrl ? await cardSignedUrl(row.kanji, 'answer') : null
       if (!questionUrl || !answerUrl) {
         await enqueueCardJob(row.user_id, row.kanji)
-        return { status: 'queued', messageId: 0 }
+        return { status: 'queued', messageId: 0, options: [] }
       }
       const hint = await soundHintFor(row.kanji)
       const head = ctx && ctx.total > 1
         ? `${row.kanji} · ${row.sends + 1}/${CARD_ECHO_HOURS.length} · ${ctx.familyLabel} · ${ctx.pos} of ${ctx.total}`
         : `${row.kanji} · ${row.sends + 1}/${CARD_ECHO_HOURS.length}`
-      const caption = [head, 'How do you read this? Reply in hiragana.', hint]
+      // Mini quiz (issue #46, owner 2026-12-15): buttons
+      // with ways to read it, choose one, right or wrong.
+      // Distractors lead with the family's breaker
+      // readings, the real trap. Typed hiragana still
+      // grades quietly for whoever prefers it.
+      const readings = await readingsFor(row.kanji)
+      const key = await soundKeyFor(row.kanji)
+      const pool = (key?.breakers ?? []).map((b) => b.r)
+      const quizOpts = readings
+        ? readingOptions(row.kanji, readings[0], readings[1], pool, row.sends + 1)
+        : null
+      const caption = [head, 'How do you read this? Tap the reading.', hint]
         .filter(Boolean).join('\n')
+      const optionRows = quizOpts
+        ? [0, 2].map((i) => quizOpts.options.slice(i, i + 2).map((opt, j) => ({
+            text: opt,
+            callback_data: `cardans:${row.kanji}:${i + j}`,
+          })))
+        : []
       const res = await tg(botToken, 'sendPhoto', {
         chat_id: chatId,
         photo: questionUrl,
         caption,
         reply_markup: {
-          inline_keyboard: [[
-            { text: 'Show answer', callback_data: `cardshow:${row.kanji}` },
-          ]],
+          inline_keyboard: [
+            ...optionRows,
+            [{ text: 'Show answer', callback_data: `cardshow:${row.kanji}` }],
+          ],
         },
       }).catch(() => null) as { ok?: boolean; result?: { message_id?: number } } | null
-      if (!res?.ok) return { status: 'failed', messageId: 0 }
+      if (!res?.ok) return { status: 'failed', messageId: 0, options: [] }
       const messageId = Number(res.result?.message_id ?? 0)
       const sends = row.sends + 1
       const firstSeen = new Date(row.first_seen_at).getTime()
@@ -3290,7 +3309,7 @@ serve(async (req: Request) => {
         .update({ sends, next_due_at: nextDue, last_sent_at: new Date().toISOString() })
         .eq('user_id', row.user_id).eq('kanji', row.kanji)
       await logEvent(row.user_id, 'kanji_card_sent', { kanji: row.kanji, send: sends })
-      return { status: 'sent', messageId }
+      return { status: 'sent', messageId, options: quizOpts?.options ?? [] }
     }
 
     // Start a quiz batch: first question out, the rest wait
@@ -3310,6 +3329,7 @@ serve(async (req: Request) => {
         done: 0,
         right: 0,
         familyLabel,
+        options: first.options,
       })
     }
 
@@ -3415,6 +3435,7 @@ serve(async (req: Request) => {
         done,
         right,
         familyLabel: quiz.familyLabel,
+        options: sent.options,
       })
       return true
     }
@@ -3544,6 +3565,19 @@ serve(async (req: Request) => {
       const { data: row } = await supabaseAdmin.from('kanji_cards')
         .select('user_id, kanji, sends, first_seen_at')
         .eq('user_id', link.user_id).eq('kanji', kanji).maybeSingle()
+      if (data.startsWith('cardans:')) {
+        // A tapped reading button (issue #46): grade the
+        // chosen option exactly like a typed answer.
+        const idx = Number(data.split(':')[2])
+        const quiz = await loadCardQuiz(link.user_id)
+        if (!quiz || quiz.current !== kanji || !quiz.options?.[idx]) {
+          await answer('')
+          return
+        }
+        await answer('')
+        await resolveCardQuestion(chatId, link.user_id, { ...quiz, messageId }, quiz.options[idx])
+        return
+      }
       if (data.startsWith('cardshow:')) {
         // Show answer is the escape, and it counts as a
         // miss (issue #43): the reading was not produced.
