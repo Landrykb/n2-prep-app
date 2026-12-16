@@ -1512,15 +1512,17 @@ export default function Reader({ setActive, onSignIn }) {
             column on wide screens, the strip at the top on
             phones (see the layout note above). */}
         <div className="order-1 min-[720px]:order-2 min-w-0 space-y-4">
+          {/* Kanji cards first in this column (owner,
+              2026-12-16: "not sure where to do the quizz
+              type card in the app"): the quiz door must be
+              findable at a glance, not buried under the
+              listening panels. */}
+          <KanjiCards />
           <HeardPitch variant="compact" />
           {/* The Vault (Doc 22): the collection itself, always
               visible under Hori's panel — today's words reset
               at midnight; the vault does not. */}
           <HeardVault />
-          {/* Kanji cards (Doc 16, 2026-11-15): the app door of
-              the Telegram flash-card deck — same rows, same
-              echo schedule. */}
-          <KanjiCards />
         </div>
       </div>
     </div>
