@@ -10,7 +10,7 @@ import { READ_ALOUD_PASS_SCORE, candidatesInText, firstMissedCandidate, missedSe
 import { HEARD_FLOOR, heardReading, loadHeardDict, matchHeardWords, selectHeardTargets, summariseHeard } from './ambient.ts'
 import { bt, botFittedFooter, botLevelIntro, botTrialUpCopy, languageFromState, languageFromStateRow, voiceResultKeyboard, type BotLang } from './i18n.ts'
 import { BASIC_KANJI } from './kanji-basic.ts'
-import { gradeReading, kataToHira } from './cardQuiz.ts'
+import { gradeReading, kataToHira, readingOptions } from './cardQuiz.ts'
 
 // Yonde Reader bot (Doc 16 §6/§7 R0, Doc 12 step 3.6).
 //
@@ -1135,7 +1135,7 @@ serve(async (req: Request) => {
 
       const { data: bank, error: bankError } = await supabaseAdmin
         .from('reading_passages')
-        .select('id, band, topic, text, tokens, new_word_candidates, source, voice_file_id')
+        .select('id, band, topic, text, tokens, new_word_candidates, source, voice_file_id, grammar')
       if (bankError || !bank) {
         console.error('reader-bot: passage bank fetch failed')
         await sendMessage(botToken, chatId, bt(lang, 'shelf.empty'), { reply_markup: continuationKeyboard(lang) })
@@ -1553,6 +1553,14 @@ serve(async (req: Request) => {
         '',
         `<blockquote>${renderPassage(String(passage.text), newWords)}</blockquote>`,
         ...(readingsBlock ? ['', readingsBlock] : []),
+        // Grammar highlight (issue #48): the new pattern in
+        // this text, named with its level, like the new
+        // kanji. One pattern, the example sentence verbatim.
+        ...((passage.grammar as { pattern?: string; level?: string; meaning?: string; example?: string } | null)?.pattern
+          ? ['', `<b>Grammar · ${esc(String((passage.grammar as { level?: string }).level ?? ''))} ${esc(String((passage.grammar as { pattern?: string }).pattern))}</b>`,
+            esc(String((passage.grammar as { meaning?: string }).meaning ?? '')),
+            esc(String((passage.grammar as { example?: string }).example ?? ''))]
+          : []),
         '',
         footerText,
         '',
@@ -1603,6 +1611,7 @@ serve(async (req: Request) => {
       // Event names (Doc 16 §8): passage_sent is the R0 send event;
       // reading_opened belongs to the R1 Mini App and is NOT logged here.
       await logEvent(link.user_id, 'passage_sent', {
+        surface: 'telegram',
         passageId: String(passage.id),
         band: String(passage.band),
         ratio: Math.round(picked.ratio * 1000) / 1000,
@@ -3216,7 +3225,7 @@ serve(async (req: Request) => {
     // learner_state document like the repair ladder. A
     // pending question never nags: no reminders, and the
     // next batch simply replaces it.
-    type CardQuiz = { queue: string[]; current: string; messageId: number; total: number; done: number; right: number; familyLabel: string }
+    type CardQuiz = { queue: string[]; current: string; messageId: number; total: number; done: number; right: number; familyLabel: string; options?: string[] }
     const loadCardQuiz = async (userId: string): Promise<CardQuiz | null> => {
       const row = await loadState(userId)
       const st = (row?.state ?? {}) as Record<string, unknown>
@@ -3241,7 +3250,7 @@ serve(async (req: Request) => {
       chatId: number,
       row: CardRow,
       ctx?: QuizCtx,
-    ): Promise<{ status: string; messageId: number }> => {
+    ): Promise<{ status: string; messageId: number; options: string[] }> => {
       // Retrieval first (the testing effect): the QUESTION
       // face goes out, sound part in coral, and the learner
       // answers with the reading in hiragana (issue #43).
@@ -3251,25 +3260,43 @@ serve(async (req: Request) => {
       const answerUrl = questionUrl ? await cardSignedUrl(row.kanji, 'answer') : null
       if (!questionUrl || !answerUrl) {
         await enqueueCardJob(row.user_id, row.kanji)
-        return { status: 'queued', messageId: 0 }
+        return { status: 'queued', messageId: 0, options: [] }
       }
       const hint = await soundHintFor(row.kanji)
       const head = ctx && ctx.total > 1
         ? `${row.kanji} · ${row.sends + 1}/${CARD_ECHO_HOURS.length} · ${ctx.familyLabel} · ${ctx.pos} of ${ctx.total}`
         : `${row.kanji} · ${row.sends + 1}/${CARD_ECHO_HOURS.length}`
-      const caption = [head, 'How do you read this? Reply in hiragana.', hint]
+      // Mini quiz (issue #46, owner 2026-12-15): buttons
+      // with ways to read it, choose one, right or wrong.
+      // Distractors lead with the family's breaker
+      // readings, the real trap. Typed hiragana still
+      // grades quietly for whoever prefers it.
+      const readings = await readingsFor(row.kanji)
+      const key = await soundKeyFor(row.kanji)
+      const pool = (key?.breakers ?? []).map((b) => b.r)
+      const quizOpts = readings
+        ? readingOptions(row.kanji, readings[0], readings[1], pool, row.sends + 1)
+        : null
+      const caption = [head, 'How do you read this? Tap the reading.', hint]
         .filter(Boolean).join('\n')
+      const optionRows = quizOpts
+        ? [0, 2].map((i) => quizOpts.options.slice(i, i + 2).map((opt, j) => ({
+            text: opt,
+            callback_data: `cardans:${row.kanji}:${i + j}`,
+          })))
+        : []
       const res = await tg(botToken, 'sendPhoto', {
         chat_id: chatId,
         photo: questionUrl,
         caption,
         reply_markup: {
-          inline_keyboard: [[
-            { text: 'Show answer', callback_data: `cardshow:${row.kanji}` },
-          ]],
+          inline_keyboard: [
+            ...optionRows,
+            [{ text: 'Show answer', callback_data: `cardshow:${row.kanji}` }],
+          ],
         },
       }).catch(() => null) as { ok?: boolean; result?: { message_id?: number } } | null
-      if (!res?.ok) return { status: 'failed', messageId: 0 }
+      if (!res?.ok) return { status: 'failed', messageId: 0, options: [] }
       const messageId = Number(res.result?.message_id ?? 0)
       const sends = row.sends + 1
       const firstSeen = new Date(row.first_seen_at).getTime()
@@ -3290,7 +3317,7 @@ serve(async (req: Request) => {
         .update({ sends, next_due_at: nextDue, last_sent_at: new Date().toISOString() })
         .eq('user_id', row.user_id).eq('kanji', row.kanji)
       await logEvent(row.user_id, 'kanji_card_sent', { kanji: row.kanji, send: sends })
-      return { status: 'sent', messageId }
+      return { status: 'sent', messageId, options: quizOpts?.options ?? [] }
     }
 
     // Start a quiz batch: first question out, the rest wait
@@ -3310,6 +3337,7 @@ serve(async (req: Request) => {
         done: 0,
         right: 0,
         familyLabel,
+        options: first.options,
       })
     }
 
@@ -3415,6 +3443,7 @@ serve(async (req: Request) => {
         done,
         right,
         familyLabel: quiz.familyLabel,
+        options: sent.options,
       })
       return true
     }
@@ -3544,6 +3573,19 @@ serve(async (req: Request) => {
       const { data: row } = await supabaseAdmin.from('kanji_cards')
         .select('user_id, kanji, sends, first_seen_at')
         .eq('user_id', link.user_id).eq('kanji', kanji).maybeSingle()
+      if (data.startsWith('cardans:')) {
+        // A tapped reading button (issue #46): grade the
+        // chosen option exactly like a typed answer.
+        const idx = Number(data.split(':')[2])
+        const quiz = await loadCardQuiz(link.user_id)
+        if (!quiz || quiz.current !== kanji || !quiz.options?.[idx]) {
+          await answer('')
+          return
+        }
+        await answer('')
+        await resolveCardQuestion(chatId, link.user_id, { ...quiz, messageId }, quiz.options[idx])
+        return
+      }
       if (data.startsWith('cardshow:')) {
         // Show answer is the escape, and it counts as a
         // miss (issue #43): the reading was not produced.
@@ -3588,6 +3630,188 @@ serve(async (req: Request) => {
           await logEvent(link.user_id, 'kanji_card_sent', { kanji, action: 'forgot', send: row.sends })
         }
         return
+      }
+    }
+
+
+    // ---------- group mode (issue #47, owner 2026-12-15) ----------
+    // Add Yonde to a group; when a card is sent everybody
+    // answers and the group gets a scoreboard. Commands and
+    // button callbacks reach the bot under Telegram's default
+    // group privacy mode, so no BotFather change is needed.
+    // A linked member's group answer also moves their
+    // personal deck: progress translates both ways.
+    const groupScoreboard = async (chatId: number): Promise<string> => {
+      const { data: scores } = await supabaseAdmin.from('group_scores')
+        .select('telegram_id, display_name, correct, total')
+        .eq('chat_id', chatId)
+        .order('correct', { ascending: false })
+        .limit(10)
+      if (!scores?.length) return 'No answers yet. Send /card and everybody taps a reading.'
+      const lines = ['Scoreboard']
+      for (const [i, sc] of scores.entries()) {
+        const pct = sc.total ? Math.round((sc.correct / sc.total) * 100) : 0
+        lines.push(`${i + 1}. ${sc.display_name || 'Learner'} · ${sc.correct}/${sc.total} · ${pct}%`)
+      }
+      return lines.join('\n')
+    }
+
+    const startGroupRound = async (chatId: number, starter: Record<string, unknown>) => {
+      // Kanji choice: the starter's next due family card when
+      // linked, else a rotating sound-family kanji, so the
+      // hint and the trap both teach.
+      const starterId = Number(starter.id)
+      const { data: starterLink } = await supabaseAdmin.from('telegram_links')
+        .select('user_id').eq('chat_id', starterId).maybeSingle()
+      let kanji = ''
+      if (starterLink?.user_id) {
+        const { data: due } = await supabaseAdmin.from('kanji_cards')
+          .select('kanji').eq('user_id', starterLink.user_id)
+          .order('next_due_at', { ascending: true }).limit(12)
+        for (const row of due ?? []) {
+          if (await soundKeyFor(row.kanji)) { kanji = row.kanji; break }
+        }
+        if (!kanji && due?.length) kanji = due[0].kanji
+      }
+      if (!kanji) {
+        const keys = soundKeysCache ? Object.keys(soundKeysCache) : []
+        if (!keys.length) await soundKeyFor('晴')
+        const pool = soundKeysCache ? Object.keys(soundKeysCache) : ['晴']
+        kanji = pool[Math.floor(Date.now() / 3600_000) % pool.length]
+      }
+      const readings = await readingsFor(kanji)
+      if (!readings) {
+        await sendMessage(botToken, chatId, 'The card shelf is warming up. Try /card again in a minute.')
+        return
+      }
+      const key = await soundKeyFor(kanji)
+      const quiz = readingOptions(kanji, readings[0], readings[1],
+        (key?.breakers ?? []).map((b) => b.r), Math.floor(Date.now() / 1000))
+      if (!quiz) return
+      // One live round per group: a new /card closes the old.
+      await supabaseAdmin.from('group_quiz_rounds')
+        .update({ active: false }).eq('chat_id', chatId).eq('active', true)
+      const { data: round } = await supabaseAdmin.from('group_quiz_rounds')
+        .insert({
+          chat_id: chatId, kanji, options: quiz.options,
+          correct_index: quiz.correctIndex, starter_id: starterId,
+        })
+        .select('id').single()
+      if (!round) return
+      const hint = key && !key.selfBreaks ? `\nSound hint: ${key.part} ${key.reading}` : ''
+      const caption = `${kanji} · How do you read this? Everybody tap a reading.${hint}`
+      const keyboard = {
+        inline_keyboard: [
+          ...[0, 2].map((i) => quiz.options.slice(i, i + 2).map((opt, j) => ({
+            text: opt, callback_data: `gans:${round.id}:${i + j}`,
+          }))),
+          [{ text: 'Reveal answer', callback_data: `greveal:${round.id}` }],
+        ],
+      }
+      const url = await cardSignedUrl(kanji, 'question')
+      let messageId = 0
+      if (url) {
+        const res = await tg(botToken, 'sendPhoto', {
+          chat_id: chatId, photo: url, caption, reply_markup: keyboard,
+        }).catch(() => null) as { ok?: boolean; result?: { message_id?: number } } | null
+        messageId = Number(res?.result?.message_id ?? 0)
+      } else {
+        if (starterLink?.user_id) await enqueueCardJob(starterLink.user_id, kanji)
+        const res = await tg(botToken, 'sendMessage', {
+          chat_id: chatId, text: caption, reply_markup: keyboard,
+        }).catch(() => null) as { ok?: boolean; result?: { message_id?: number } } | null
+        messageId = Number(res?.result?.message_id ?? 0)
+      }
+      if (messageId) {
+        await supabaseAdmin.from('group_quiz_rounds')
+          .update({ message_id: messageId }).eq('id', round.id)
+      }
+    }
+
+    const handleGroupCallback = async (cb: Record<string, unknown>) => {
+      const data = String(cb.data ?? '')
+      const from = (cb.from ?? {}) as Record<string, unknown>
+      const msg = (cb.message ?? {}) as Record<string, unknown>
+      const chatId = Number((msg.chat as Record<string, unknown> | undefined)?.id ?? 0)
+      const messageId = Number(msg.message_id ?? 0)
+      const answer = (text: string) =>
+        tg(botToken, 'answerCallbackQuery', { callback_query_id: String(cb.id), text }).catch(() => null)
+      const roundId = data.split(':')[1] ?? ''
+      const { data: round } = await supabaseAdmin.from('group_quiz_rounds')
+        .select('id, chat_id, kanji, options, correct_index, answers, active')
+        .eq('id', roundId).maybeSingle()
+      if (!round || Number(round.chat_id) !== chatId) { await answer(''); return }
+      const options = (round.options ?? []) as string[]
+      const primary = options[Number(round.correct_index)] ?? ''
+
+      if (data.startsWith('greveal:')) {
+        await answer('')
+        if (!round.active) return
+        await supabaseAdmin.from('group_quiz_rounds')
+          .update({ active: false }).eq('id', round.id)
+        const answers = (round.answers ?? {}) as Record<string, { name: string; correct: boolean }>
+        const names = Object.values(answers)
+        const right = names.filter((a) => a.correct).length
+        const verdict = `${round.kanji} reads ${primary}. ${right} of ${names.length} got it.`
+        const url = await cardSignedUrl(round.kanji, 'answer')
+        if (url && messageId) {
+          await tg(botToken, 'editMessageMedia', {
+            chat_id: chatId, message_id: messageId,
+            media: { type: 'photo', media: url, caption: verdict },
+            reply_markup: { inline_keyboard: [] },
+          }).catch(() => null)
+        } else if (messageId) {
+          await tg(botToken, 'editMessageText', {
+            chat_id: chatId, message_id: messageId, text: verdict,
+            reply_markup: { inline_keyboard: [] },
+          }).catch(() => null)
+        }
+        await sendMessage(botToken, chatId, await groupScoreboard(chatId))
+        return
+      }
+
+      // gans: a tapped reading. One answer per member; the
+      // toast verdict is private to the tapper.
+      const idx = Number(data.split(':')[2])
+      const telegramId = Number(from.id)
+      const name = String(from.first_name ?? from.username ?? 'Learner')
+      if (!round.active) { await answer('This round is closed. Send /card for the next.'); return }
+      const answers = { ...((round.answers ?? {}) as Record<string, unknown>) }
+      if (answers[String(telegramId)]) { await answer('Already locked in.'); return }
+      const correct = idx === Number(round.correct_index)
+      answers[String(telegramId)] = { name, idx, correct }
+      await supabaseAdmin.from('group_quiz_rounds')
+        .update({ answers }).eq('id', round.id)
+      const { data: score } = await supabaseAdmin.from('group_scores')
+        .select('correct, total').eq('chat_id', chatId).eq('telegram_id', telegramId).maybeSingle()
+      await supabaseAdmin.from('group_scores').upsert({
+        chat_id: chatId, telegram_id: telegramId, display_name: name,
+        correct: (score?.correct ?? 0) + (correct ? 1 : 0),
+        total: (score?.total ?? 0) + 1,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'chat_id,telegram_id' })
+      await answer(correct ? `✓ ${round.kanji} ${primary}` : `✗ ${round.kanji} reads ${primary}`)
+      // Progress translates: a linked member's personal deck
+      // moves with their group answer.
+      const { data: link } = await supabaseAdmin.from('telegram_links')
+        .select('user_id').eq('chat_id', telegramId).maybeSingle()
+      if (link?.user_id) {
+        await registerKanjiCards(link.user_id, [round.kanji])
+        const { data: card } = await supabaseAdmin.from('kanji_cards')
+          .select('sends, first_seen_at').eq('user_id', link.user_id)
+          .eq('kanji', round.kanji).maybeSingle()
+        if (card && !correct) {
+          await supabaseAdmin.from('kanji_cards')
+            .update({
+              sends: Math.max(0, card.sends - 1),
+              next_due_at: new Date(Date.now() + 3 * 3600_000).toISOString(),
+            })
+            .eq('user_id', link.user_id).eq('kanji', round.kanji)
+        }
+        await logEvent(link.user_id, 'kanji_card_sent', {
+          kanji: round.kanji,
+          action: correct ? 'group-correct' : 'group-wrong',
+        })
       }
     }
 
@@ -3843,6 +4067,8 @@ serve(async (req: Request) => {
         try { await handleLevel(cb) } catch (err) { console.error('reader-bot: level failed', err) }
       } else if (String(cb.data ?? '').startsWith('fit:')) {
         try { await handleFeedback(cb) } catch (err) { console.error('reader-bot: feedback failed', err) }
+      } else if (String(cb.data ?? '').startsWith('gans:') || String(cb.data ?? '').startsWith('greveal:')) {
+        try { await handleGroupCallback(cb) } catch (err) { console.error('reader-bot: group callback failed', err) }
       } else if (String(cb.data ?? '').startsWith('card')) {
         try { await handleCardCallback(cb) } catch (err) { console.error('reader-bot: card callback failed', err) }
       } else if (cb.id) {
@@ -3854,7 +4080,27 @@ serve(async (req: Request) => {
     const msg = update.message as Record<string, unknown> | undefined
     const chat = (msg?.chat ?? {}) as Record<string, unknown>
     const from = (msg?.from ?? {}) as Record<string, unknown>
-    // Reader is a private-chat surface; group chats are ignored politely.
+    // Group mode (issue #47): /card starts a round everybody
+    // answers, /score shows the scoreboard. Everything else
+    // in a group is ignored politely.
+    if (msg && (chat.type === 'group' || chat.type === 'supergroup')) {
+      const gText = typeof msg.text === 'string' ? msg.text.trim() : ''
+      const gCmd = gText.split(/\s+/)[0].split('@')[0].toLowerCase()
+      try {
+        if (gCmd === '/card' || gCmd === '/quiz') {
+          await startGroupRound(Number(chat.id), from)
+        } else if (gCmd === '/score') {
+          await sendMessage(botToken, Number(chat.id), await groupScoreboard(Number(chat.id)))
+        } else if (gCmd === '/start' || gCmd === '/help') {
+          await sendMessage(botToken, Number(chat.id),
+            'Yonde group quiz. Send /card and everybody taps a reading. /score shows the scoreboard. Link your account in a private chat with me and group answers also move your personal deck.')
+        }
+      } catch (err) {
+        console.error('reader-bot: group command failed', err)
+      }
+      return json({ ok: true })
+    }
+    // Reader is a private-chat surface; other chats are ignored politely.
     if (!msg || chat.type !== 'private') {
       return json({ ok: true })
     }

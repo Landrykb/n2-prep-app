@@ -411,7 +411,7 @@ export default function Reader({ setActive, onSignIn }) {
     } catch { return null }
   }
 
-  const present = (next) => {
+  const present = (next, opts = {}) => {
     stopListening()
     setAloud(null)
     setPulseWord('')
@@ -429,8 +429,12 @@ export default function Reader({ setActive, onSignIn }) {
     // passage_sent only); passage_sent is logged too, in the bot's
     // payload shape, so the 14-day exclusion spans both surfaces and
     // neither re-sends what the other just served.
-    recordMetric('reading_opened', { passageId: String(next.passage.id), band: String(next.passage.band), surface: 'web' })
-    recordMetric('passage_sent', {
+    recordMetric('reading_opened', { passageId: String(next.passage.id), band: String(next.passage.band), surface: 'web', ...(opts.synced ? { synced: true } : {}) })
+    // A synced open (issue #45) is the SAME serve the other
+    // door already logged; logging passage_sent again would
+    // double-count one text as two serves.
+    if (!opts.synced) recordMetric('passage_sent', {
+      surface: 'web',
       passageId: String(next.passage.id),
       band: String(next.passage.band),
       ratio: Math.round(next.ratio * 1000) / 1000,
@@ -544,25 +548,49 @@ export default function Reader({ setActive, onSignIn }) {
 
         const { data: bank, error: bankError } = await supabase
           .from('reading_passages')
-          .select('id, band, topic, text, tokens, new_word_candidates, source')
+          .select('id, band, topic, text, tokens, new_word_candidates, source, grammar')
         if (bankError || !bank) { if (!cancelled) setPhase('error'); return }
 
         // The 14-day exclusion, read from the learner's passage_sent
         // events (the bot's RECENT_DAYS rule). Unavailable read →
         // no exclusion, never a block.
         let recentIds = []
+        let currentPassageId = null
         try {
           const since = new Date(Date.now() - RECENT_DAYS * 86400000).toISOString()
           const { data: sentRows, error: sentError } = await supabase
             .from('metrics_events')
-            .select('payload')
+            .select('payload, created_at, type')
             .eq('user_id', user.id)
-            .eq('type', 'passage_sent')
+            .in('type', ['passage_sent', 'passage_completed'])
             .gte('created_at', since)
+            .order('created_at', { ascending: false })
           if (!sentError && Array.isArray(sentRows)) {
             recentIds = sentRows
+              .filter((r) => r.type === 'passage_sent')
               .map((r) => r.payload?.passageId)
               .filter((x) => typeof x === 'string')
+            // One current passage (issue #45, owner
+            // 2026-12-15: "the telegram text and the app
+            // text are not synchro"): the latest serve on
+            // EITHER door inside 24h, not yet completed, is
+            // the text this surface opens on. The bot's
+            // voice proof already defines current this way.
+            const dayAgo = Date.now() - 24 * 3600 * 1000
+            const latest = sentRows.find(
+              (r) => r.type === 'passage_sent'
+                && new Date(r.created_at).getTime() >= dayAgo
+                && typeof r.payload?.passageId === 'string',
+            )
+            if (latest) {
+              const pid = latest.payload.passageId
+              const completedAfter = sentRows.some(
+                (r) => r.type === 'passage_completed'
+                  && r.payload?.passageId === pid
+                  && r.created_at > latest.created_at,
+              )
+              if (!completedAfter) currentPassageId = pid
+            }
           }
         } catch { recentIds = [] }
 
@@ -583,6 +611,16 @@ export default function Reader({ setActive, onSignIn }) {
           cook = sessionStorage.getItem('jpn:reader-cook') === '1'
           if (cook) sessionStorage.removeItem('jpn:reader-cook')
         } catch { /* storage unavailable: the flag is a nicety */ }
+        if (!cook && currentPassageId) {
+          const current = bank.find((p) => String(p.id) === currentPassageId)
+          if (current) {
+            present(
+              shapeServed(ctx, current, passageRatio(current.tokens, known), false),
+              { synced: true },
+            )
+            return
+          }
+        }
         if (!cook) {
           const first = doPick(ctx, [])
           if (first) { present(first); return }
@@ -1289,6 +1327,21 @@ export default function Reader({ setActive, onSignIn }) {
               <h2 className="text-base font-bold text-white leading-snug">{t('reader.dugUp', { topic: pick.passage.topic || t('reader.defaultTopic'), band: pick.passage.band })}</h2>
             </div>
             <PassageText text={pick.passage.text} newWords={pick.newWords} highlightWord={pulseWord} />
+            {/* Grammar highlight (issue #48): the new pattern
+                in this text, named with its level, like the
+                new kanji. */}
+            {pick.passage.grammar?.pattern && (
+              <div className="rounded-2xl border border-white/10 bg-white/5 p-4 space-y-1">
+                <p className="text-sm font-bold text-white">
+                  <span className="mr-2 rounded-md bg-[#FF6B57] px-1.5 py-0.5 text-xs font-bold text-white">
+                    {pick.passage.grammar.level}
+                  </span>
+                  {pick.passage.grammar.pattern}
+                </p>
+                <p className="text-sm text-slate-300">{pick.passage.grammar.meaning}</p>
+                <p className="text-sm text-slate-400">{pick.passage.grammar.example}</p>
+              </div>
+            )}
             {/* The listen step (audit P2-6): the bot sends a voice
                 note with every passage; the web surface had no way
                 to hear the passage at all. Same order as the bot:
@@ -1459,15 +1512,17 @@ export default function Reader({ setActive, onSignIn }) {
             column on wide screens, the strip at the top on
             phones (see the layout note above). */}
         <div className="order-1 min-[720px]:order-2 min-w-0 space-y-4">
+          {/* Kanji cards first in this column (owner,
+              2026-12-16: "not sure where to do the quizz
+              type card in the app"): the quiz door must be
+              findable at a glance, not buried under the
+              listening panels. */}
+          <KanjiCards />
           <HeardPitch variant="compact" />
           {/* The Vault (Doc 22): the collection itself, always
               visible under Hori's panel — today's words reset
               at midnight; the vault does not. */}
           <HeardVault />
-          {/* Kanji cards (Doc 16, 2026-11-15): the app door of
-              the Telegram flash-card deck — same rows, same
-              echo schedule. */}
-          <KanjiCards />
         </div>
       </div>
     </div>

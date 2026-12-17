@@ -2,7 +2,7 @@
 // normalised, romaji converted, ON and KUN both count,
 // okurigana stem or full form both count.
 import assert from 'node:assert/strict'
-import { gradeReading, romajiToHira, acceptedReadings } from '../src/lib/cardQuiz.js'
+import { gradeReading, romajiToHira, acceptedReadings, readingOptions } from '../src/lib/cardQuiz.js'
 
 // 類 ON ルイ KUN たぐ(い)
 assert.equal(gradeReading('るい', 'ルイ', 'たぐ(い)').correct, true)
@@ -35,5 +35,24 @@ assert.equal(gradeReading('shoo', 'ショウ', 'あかし').correct, true, 'oo l
 assert.equal(gradeReading('じょう', 'ジョウ・セイ', 'なさ(け)').correct, true)
 assert.equal(gradeReading('せい', 'ジョウ・セイ', 'なさ(け)').correct, true)
 assert.deepEqual(acceptedReadings('ジョウ・セイ', 'なさ(け)'), ['じょう', 'せい', 'なさけ', 'なさ'])
+
+// Mini quiz options (issue #46): four buttons, one right,
+// breaker readings lead the traps, no accepted reading
+// ever appears as a distractor, deterministic per seed.
+const sei = readingOptions('晴', 'セイ', 'は(れる)', ['ジョウ'], 1)
+assert.equal(sei.options.length, 4)
+assert.equal(sei.options[sei.correctIndex], 'せい')
+assert.ok(sei.options.includes('じょう'))
+assert.equal(new Set(sei.options).size, 4)
+for (const opt of sei.options) {
+  if (opt !== 'せい') assert.equal(gradeReading(opt, 'セイ', 'は(れる)').correct, false)
+}
+assert.deepEqual(readingOptions('晴', 'セイ', 'は(れる)', ['ジョウ'], 1), sei)
+const rui = readingOptions('類', 'ルイ', 'たぐい', [], 10)
+assert.equal(rui.options[rui.correctIndex], 'るい')
+assert.ok(!rui.options.some((o) => o.startsWith('ん')))
+const kou = readingOptions('行', 'コウ・ギョウ', 'い(く)・おこな(う)', [], 2)
+assert.ok(!kou.options.includes('ぎょう'))
+assert.equal(readingOptions('x', '', '', [], 1), null)
 
 console.log('cardquiz: grading checks passed')

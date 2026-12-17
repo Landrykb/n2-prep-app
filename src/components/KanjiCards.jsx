@@ -10,7 +10,7 @@ import {
   markCardForgot,
   markCardShown,
 } from '../lib/kanjiCards.js'
-import { gradeReading, kataToHira } from '../lib/cardQuiz.js'
+import { gradeReading, kataToHira, readingOptions } from '../lib/cardQuiz.js'
 import TtsButton from './TtsButton.jsx'
 
 // Kanji flash cards (Doc 16, 2026-11-15) — the app door of
@@ -95,7 +95,6 @@ function DeckCard({ row, index, total, familyLabel, onNext, t }) {
   const [face, setFace] = useState('question')
   const [data, setData] = useState(null)
   const [shownRow, setShownRow] = useState(row)
-  const [answer, setAnswer] = useState('')
   const [verdict, setVerdict] = useState(null)
   const shownOnce = useRef(false)
 
@@ -156,23 +155,30 @@ function DeckCard({ row, index, total, familyLabel, onNext, t }) {
               })}
             </p>
           )}
-          <input
-            value={answer}
-            onChange={(e) => setAnswer(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && answer.trim()) resolve(answer)
-            }}
-            placeholder={t('cards.answerPlaceholder')}
-            autoCapitalize="none"
-            autoCorrect="off"
-            className="w-full rounded-xl border border-white/15 bg-white/5 px-4 py-3 text-center text-xl text-white placeholder:text-base placeholder:text-slate-500"
-          />
-          <button
-            onClick={() => answer.trim() && resolve(answer)}
-            className="w-full rounded-xl bg-[#FF6B57] py-3 text-base font-bold text-white"
-          >
-            {t('cards.check')}
-          </button>
+          {/* Mini quiz (issue #46): buttons with ways to
+              read it, choose one, right or wrong. The
+              family's breaker readings lead the traps. */}
+          {data && (() => {
+            const quiz = readingOptions(
+              row.kanji, data.on, data.kun,
+              (data.soundKey?.breakers ?? []).map((b) => b.r),
+              shownRow.sends,
+            )
+            if (!quiz) return null
+            return (
+              <div className="grid grid-cols-2 gap-3">
+                {quiz.options.map((opt) => (
+                  <button
+                    key={opt}
+                    onClick={() => resolve(opt)}
+                    className="rounded-xl border border-white/15 bg-white/5 py-4 text-2xl font-bold text-white"
+                  >
+                    {opt}
+                  </button>
+                ))}
+              </div>
+            )
+          })()}
           <button
             onClick={() => resolve(null)}
             className="w-full py-1 text-sm font-medium text-slate-400"

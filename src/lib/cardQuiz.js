@@ -120,3 +120,80 @@ export function gradeReading(answer, on, kun) {
   const correct = variants(hira).some((v) => accepted.includes(v))
   return { correct, normalized: hira, accepted }
 }
+
+const DAKUTEN = { か: 'が', き: 'ぎ', く: 'ぐ', け: 'げ', こ: 'ご', さ: 'ざ', し: 'じ', す: 'ず', せ: 'ぜ', そ: 'ぞ', た: 'だ', ち: 'ぢ', つ: 'づ', て: 'で', と: 'ど', は: 'ば', ひ: 'び', ふ: 'ぶ', へ: 'べ', ほ: 'ぼ' }
+const UNDAKUTEN = Object.fromEntries(Object.entries(DAKUTEN).map(([k, v]) => [v, k]))
+const ROWS = ['あいうえお', 'かきくけこ', 'さしすせそ', 'たちつてと', 'なにぬねの', 'はひふへほ', 'まみむめも', 'やゆよ', 'らりるれろ', 'わをん']
+
+function mutations(hira) {
+  const out = new Set()
+  const chars = [...hira]
+  chars.forEach((c, i) => {
+    const swap = (nc) => out.add(chars.map((x, j) => (j === i ? nc : x)).join(''))
+    if (DAKUTEN[c]) swap(DAKUTEN[c])
+    if (UNDAKUTEN[c]) swap(UNDAKUTEN[c])
+    if (c === 'っ') out.add(chars.filter((_, j) => j !== i).join(''))
+    if ('ゃゅょ'.includes(c)) swap({ ゃ: 'や', ゅ: 'ゆ', ょ: 'よ' }[c])
+    // same vowel, neighbouring row: せい -> てい, けい...
+    for (let r = 0; r < ROWS.length; r++) {
+      const idx = ROWS[r].indexOf(c)
+      if (idx < 0) continue
+      for (const dr of [-1, 1]) {
+        const row = ROWS[r + dr]
+        if (row && row[idx]) swap(row[idx])
+      }
+    }
+  })
+  // long vowel in or out
+  if (hira.endsWith('う')) out.add(hira.slice(0, -1))
+  else if (/[こそとのほもよろを]$/.test(hira)) out.add(hira + 'う')
+  if (hira.endsWith('い') && hira.length > 1) out.add(hira.slice(0, -1))
+  // sokuon before the last syllable, only where Japanese
+  // allows it (before k, s, t, p rows)
+  if (hira.length >= 2 && !hira.includes('っ')
+    && 'かきくけこさしすせそたちつてとはひふへほぱぴぷぺぽ'.includes(hira.slice(-1))) {
+    out.add(hira.slice(0, -1) + 'っ' + hira.slice(-1))
+  }
+  out.delete(hira)
+  return [...out].filter((m) => m.length >= 1 && !m.startsWith('ん'))
+}
+
+/**
+ * Four reading buttons for the mini quiz (issue #46):
+ * the primary reading plus three wrong ways to read it.
+ * Distractors come first from the pool (the sound
+ * family's breaker readings, the real trap), then from
+ * kana mutations of the correct reading. Deterministic
+ * per seed so a re-render never reshuffles under a tap.
+ */
+export function readingOptions(kanji, on, kun, pool = [], seed = 0) {
+  const accepted = acceptedReadings(on, kun)
+  const primary = kataToHira(String(on || '').split('・')[0].trim())
+    || accepted[0]
+  if (!primary) return null
+  let h = (seed >>> 0) || 0
+  for (const ch of String(kanji)) h = (h * 31 + (ch.codePointAt(0) ?? 0)) >>> 0
+  const rand = () => {
+    h = (h * 1103515245 + 12345) >>> 0
+    return h / 4294967296
+  }
+  const shuffle = (arr) => {
+    const a = [...arr]
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1))
+      ;[a[i], a[j]] = [a[j], a[i]]
+    }
+    return a
+  }
+  const poolClean = [...new Set((pool || []).map((p) => kataToHira(String(p || '').trim())))]
+    .filter((p) => p && !accepted.includes(p))
+  const muts = mutations(primary).filter((m) => !accepted.includes(m))
+  const distractors = []
+  for (const cand of [...shuffle(poolClean), ...shuffle(muts)]) {
+    if (distractors.length >= 3) break
+    if (!distractors.includes(cand)) distractors.push(cand)
+  }
+  if (distractors.length < 3) return null
+  const options = shuffle([primary, ...distractors])
+  return { options, correctIndex: options.indexOf(primary), primary }
+}
