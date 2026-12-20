@@ -438,7 +438,7 @@ function Header({ active, daysToExam, user, onSignOut, onToggleMenu, menuOpen, o
           aria-pressed={furiganaOn}
           title={furiganaOn ? t('shell.furigana.onTitle') : t('shell.furigana.offTitle')}
           className={`flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-full border text-xs sm:text-sm font-medium transition whitespace-nowrap shrink-0 ${
-            furiganaOn ? 'bg-[#FF6B57]/20 border-[#FF6B57]/50 text-[#FFA08D]' : 'bg-bun-700/50 border-bun-600/30 text-slate-300 hover:text-white'
+            furiganaOn ? 'bg-[#FF6B57]/20 border-[#FF6B57]/50 text-[#FFA08D]' : 'bg-bun-700 border-bun-600/30 text-slate-300 hover:text-white'
           }`}
         >
           <Baseline size={16} />
@@ -547,7 +547,7 @@ function Sidebar({ active, setActive, mobileOpen, setMobileOpen, guest = false, 
             <div className="rounded-xl bg-bun-700/60 p-4 border border-[#FF6B57]/30">
               <p className="text-sm font-semibold text-slate-100">{t('shell.guestCardTitle')}</p>
               <p className="text-xs text-slate-400 mt-1">{t('shell.guestCardBody')}</p>
-              <button onClick={onCreateAccount} className="mt-3 w-full px-3 py-2 rounded-lg bg-[#FF6B57] hover:bg-[#FF7F6E] text-white text-sm font-semibold transition">
+              <button onClick={onCreateAccount} className="mt-3 w-full px-3 py-2 min-h-[44px] rounded-lg bg-[#FF6B57] hover:bg-[#FF7F6E] text-white text-sm font-semibold transition">
                 {t('auth.createAccountTitle')}
               </button>
             </div>
@@ -2165,7 +2165,7 @@ function App() {
             onNavigate={(id) => setActive(id)}
           />
         </div>
-        <div className="flex-1 page-gutter py-5 sm:py-6 lg:py-8 overflow-y-auto swipe-area pb-28 lg:pb-8">
+        <div className="flex-1 page-gutter py-5 sm:py-6 lg:py-8 overflow-y-auto swipe-area pb-40 lg:pb-8">
           <div className="max-w-6xl mx-auto animate-fade-in">
             <Suspense fallback={<PageSkeleton label={t('shell.loading')} />}>
               {content[active]}

@@ -66,7 +66,7 @@ function BjtClockRow({ t, setActive }) {
         ))}
       </div>
       {sealed ? (
-        <a href="https://www.kanken.or.jp/bjt/" target="_blank" rel="noreferrer" className="mt-3 block rounded-lg bg-[#FF6B57] px-3 py-2 text-center text-xs font-semibold text-white">{t('today.bjtBook')}</a>
+        <a href="https://www.kanken.or.jp/bjt/" target="_blank" rel="noreferrer" className="mt-3 block rounded-lg bg-white/10 px-3 py-2 text-center text-xs font-semibold text-slate-100">{t('today.bjtBook')}</a>
       ) : (
         <button type="button" onClick={() => setActive && setActive('bjtexam')} className="mt-3 block w-full rounded-lg bg-white/10 px-3 py-2 text-center text-xs font-semibold text-slate-100">{t('today.bjtTakePaper')}</button>
       )}
@@ -184,7 +184,7 @@ function FirstWeekCard() {
         className="w-full rounded-xl bg-bun-900 border border-bun-600/40 px-3 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-[#FF6B57] focus:outline-none"
       />
       <div className="flex flex-wrap gap-2">
-        <button onClick={send} disabled={!chip && !text.trim()} className="px-4 py-2 rounded-xl bg-[#FF6B57] hover:bg-[#FF7F6E] disabled:opacity-40 text-white text-sm font-semibold">{t('today.firstWeek.send')}</button>
+        <button onClick={send} disabled={!chip && !text.trim()} className="px-4 py-2 rounded-xl bg-transparent border border-white/10 hover:bg-white/5 disabled:opacity-40 text-slate-100 text-sm font-semibold">{t('today.firstWeek.send')}</button>
         <button onClick={dismiss} className="px-4 py-2 rounded-xl bg-bun-700 hover:bg-bun-600 text-slate-100 text-sm font-medium">{t('today.firstWeek.notNow')}</button>
       </div>
     </section>
@@ -219,6 +219,12 @@ export default function TodayHome({ streak, daysToExam, examLabel, nextExam, set
   }, [])
 
   const plan = useMemo(() => derivePlan(profile, diagnosis, t), [profile, diagnosis, t])
+  // Coach honesty (UX batch, issue #50, item 2): the mode line
+  // speaks about the learner's week. It may only render when a
+  // week, or at least one finished session, actually exists.
+  const hasHistory = useMemo(() => {
+    try { return summariseMetrics(loadMetrics()).sessions > 0 } catch { return false }
+  }, []) || weekDays.some((d) => d !== todayStr())
   // The fleet's read of the week (Doc 05 §7 modes — detected by code from
   // Twin signals) and Saki's plan for tomorrow, shown before the day starts.
   const modeInfo = useMemo(() => { try { return detectMode() } catch { return null } }, [])
@@ -250,7 +256,7 @@ export default function TodayHome({ streak, daysToExam, examLabel, nextExam, set
       )}
       {profile && (
       <section className="space-y-2.5">
-        <button onClick={() => startSession('full')} className="w-full relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#71368A] to-[#FF6B57] p-6 sm:p-8 text-left shadow-xl hover:from-[#71368A] hover:to-[#FF7F6E] transition group">
+        <button onClick={() => startSession('full')} className="w-full relative overflow-hidden rounded-3xl bg-[#FF6B57] p-6 sm:p-8 text-left shadow-xl hover:bg-[#FF7F6E] transition group">
           <span className="flex items-center gap-4">
             <span className="w-14 h-14 shrink-0 rounded-2xl bg-white/20 flex items-center justify-center group-hover:scale-105 transition">{sessionDoneToday ? <CheckCircle2 size={28} className="text-white" /> : <Play size={28} className="text-white ml-0.5" />}</span>
             <span>
@@ -275,7 +281,7 @@ export default function TodayHome({ streak, daysToExam, examLabel, nextExam, set
         <section className="rounded-2xl bg-[#151129] border border-white/5 p-4 flex items-start gap-3">
           <Mascot agent="michi" size={38} mood={modeInfo.mode === 'badweek' ? 'resting' : 'happy'} />
           <div>
-            <p className="text-sm text-slate-200"><span className="font-semibold text-white">{t('today.michiCoach')}</span> {modeLine(modeInfo.mode, t)}</p>
+            <p className="text-sm text-slate-200"><span className="font-semibold text-white">{t('today.michiCoach')}</span> {hasHistory ? modeLine(modeInfo.mode, t) : t('today.michiFirstStep', { step: plan.actions?.[0]?.label || '' })}</p>
           </div>
         </section>
       )}
@@ -309,7 +315,7 @@ export default function TodayHome({ streak, daysToExam, examLabel, nextExam, set
         </section>
       ) : null}
 
-      <HeardPitch onReadPassage={() => setActive?.('reader')} />
+      <HeardPitch quietActions onReadPassage={() => setActive?.('reader')} />
 
       {tomorrowPlan && (
         <section className="rounded-2xl bg-[#151129] border border-white/5 p-4 flex items-start gap-3">
@@ -352,7 +358,7 @@ export default function TodayHome({ streak, daysToExam, examLabel, nextExam, set
           <div className="space-y-3">
             <p className="text-sm text-slate-300">{t('today.queueEmptyStart')}<em>{t('today.queueEmptyYour')}</em>{t('today.queueEmptyEnd')}</p>
             <div className="flex flex-wrap gap-2">
-              <button onClick={() => setActive('voice')} className="px-4 py-2 rounded-xl bg-[#FF6B57] hover:bg-[#FF7F6E] text-white text-sm font-medium flex items-center gap-1.5"><Mic size={15} /> {t('today.queueVoiceCta')}</button>
+              <button onClick={() => setActive('voice')} className="px-4 py-2 rounded-xl bg-transparent border border-white/10 hover:bg-white/5 text-slate-100 text-sm font-medium flex items-center gap-1.5"><Mic size={15} /> {t('today.queueVoiceCta')}</button>
               <button onClick={() => setActive('mine')} className="px-4 py-2 rounded-xl bg-bun-700 hover:bg-bun-600 text-slate-100 text-sm font-medium flex items-center gap-1.5"><Pickaxe size={15} /> {t('today.queueMineCta')}</button>
             </div>
           </div>
@@ -373,7 +379,9 @@ export default function TodayHome({ streak, daysToExam, examLabel, nextExam, set
         <button onClick={() => setActive('sensei')} className="flex items-center gap-1.5 hover:text-slate-200 transition"><Phone size={13} className="text-emerald-300" /> Yobidashi</button>
         <button onClick={() => setActive('coach')} className="flex items-center gap-1.5 hover:text-slate-200 transition"><Mail size={13} className="text-[#FF8A75]" /> {t('today.weeklyLetter')}</button>
       </div>
-      <p className="text-[11px] text-slate-600 flex items-center gap-1.5"><Target size={12} /> {t('today.streakFooter', { streak })}</p>
+      {streak >= 2 && (
+        <p className="text-[11px] text-slate-600 flex items-center gap-1.5"><Target size={12} /> {t('today.streakFooter', { streak })}</p>
+      )}
       <FeedbackBox context="today" />
     </div>
   )

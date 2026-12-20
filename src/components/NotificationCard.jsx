@@ -51,7 +51,7 @@ export default function NotificationCard() {
           className={`px-3 py-1.5 rounded-lg text-xs font-medium transition flex items-center gap-1 ${
             subscribed
               ? 'bg-rose-500/20 text-rose-300 hover:bg-rose-500/30'
-              : 'bg-[#FF6B57] hover:bg-[#FF7F6E] text-white'
+              : 'bg-transparent border border-white/10 hover:bg-white/5 text-slate-100'
           } disabled:opacity-50`}
         >
           {loading ? <Loader2 size={14} className="animate-spin" /> : null}

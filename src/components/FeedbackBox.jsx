@@ -28,7 +28,7 @@ export default function FeedbackBox({ context = '' }) {
         <button
           disabled={!body.trim() || state === 'sending'}
           onClick={async () => { setState('sending'); const r = await saveFeedback(body.trim(), context); setState(r.sent ? 'sent' : 'local'); if (r.sent) setBody('') }}
-          className="px-4 py-2 rounded-xl bg-[#FF6B57] hover:bg-[#FF7F6E] disabled:opacity-40 text-white text-sm font-semibold flex items-center gap-1.5"
+          className="px-4 py-2 rounded-xl bg-transparent border border-white/10 hover:bg-white/5 text-slate-100 disabled:opacity-40 text-sm font-semibold flex items-center gap-1.5"
         ><Send size={14} /> {t('feedback.send')}</button>
         {state === 'sent' && <p className="text-sm text-emerald-300">{t('feedback.sent')}</p>}
         {state === 'local' && (

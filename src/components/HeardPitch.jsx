@@ -100,7 +100,14 @@ function HoriEats({ size = 38, eating = false, gulp = false }) {
   )
 }
 
-export default function HeardPitch({ variant = 'full', onReadPassage }) {
+export default function HeardPitch({ variant = 'full', onReadPassage, quietActions = false }) {
+  // UX batch (issue #50, item 3): on Today the session hero is
+  // the one solid coral action, so this card's actions render
+  // in the quiet text-button style there. Other surfaces keep
+  // the coral fill by not passing the prop.
+  const ctaTone = quietActions
+    ? 'bg-transparent border border-white/10 hover:bg-white/5 text-slate-100'
+    : 'bg-[#FF6B57] hover:bg-[#FF7F6E] text-white'
   const { t } = useLanguage()
   const [hidden, setHidden] = useState(() => { try { return localStorage.getItem(HEARD_PITCH_KEY) === '1' } catch { return false } })
   const [live, setLive] = useState(null)
@@ -407,12 +414,12 @@ export default function HeardPitch({ variant = 'full', onReadPassage }) {
         {privacy}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           {auto.phase === 'listening' ? (
-            <button onClick={auto.stop} className="inline-flex items-center gap-2 rounded-xl bg-[#FF6B57] hover:bg-[#FF7F6E] transition px-4 py-2.5 text-sm font-semibold text-white">
+            <button onClick={auto.stop} className={`inline-flex items-center gap-2 rounded-xl ${ctaTone} transition px-4 py-2.5 text-sm font-semibold`}>
               {t('today.heardPitchStop')}
             </button>
           ) : auto.phase === 'interrupted' ? (
             <>
-              <button onClick={auto.start} className="inline-flex items-center gap-2 rounded-xl bg-[#FF6B57] hover:bg-[#FF7F6E] transition px-4 py-2.5 text-sm font-semibold text-white">
+              <button onClick={auto.start} className={`inline-flex items-center gap-2 rounded-xl ${ctaTone} transition px-4 py-2.5 text-sm font-semibold`}>
                 {t('today.heardPitchResume')}
               </button>
               <button onClick={auto.stop} className="text-sm text-slate-400 hover:text-slate-200 transition">
@@ -420,7 +427,7 @@ export default function HeardPitch({ variant = 'full', onReadPassage }) {
               </button>
             </>
           ) : (
-            <a href={BOT_URL} target="_blank" rel="noreferrer" onClick={openLink(BOT_URL)} className="inline-flex items-center gap-2 rounded-xl bg-[#FF6B57] hover:bg-[#FF7F6E] transition px-4 py-2.5 text-sm font-semibold text-white">
+            <a href={BOT_URL} target="_blank" rel="noreferrer" onClick={openLink(BOT_URL)} className={`inline-flex items-center gap-2 rounded-xl ${ctaTone} transition px-4 py-2.5 text-sm font-semibold`}>
               {t('today.heardPitchCta')}
             </a>
           )}
@@ -435,7 +442,7 @@ export default function HeardPitch({ variant = 'full', onReadPassage }) {
   // the 2026-11-09 trap: bot session open → panel showed only
   // bot doors → "make it automatic" had nowhere to tap).
   const autoDoor = auto.supported ? (
-    <button onClick={auto.start} className="inline-flex items-center gap-2 rounded-xl bg-[#FF6B57] hover:bg-[#FF7F6E] transition px-4 py-2.5 text-sm font-semibold text-white">
+    <button onClick={auto.start} className={`inline-flex items-center gap-2 rounded-xl ${ctaTone} transition px-4 py-2.5 text-sm font-semibold`}>
       {t('today.heardPitchAutoCta')}
     </button>
   ) : null
@@ -449,7 +456,7 @@ export default function HeardPitch({ variant = 'full', onReadPassage }) {
     } catch { /* fall through to the href */ }
   }
   const browserDoor = (
-    <a href={APP_URL} target="_blank" rel="noreferrer" onClick={openExternal} className="inline-flex items-center gap-2 rounded-xl bg-[#FF6B57] hover:bg-[#FF7F6E] transition px-4 py-2.5 text-sm font-semibold text-white">
+    <a href={APP_URL} target="_blank" rel="noreferrer" onClick={openExternal} className={`inline-flex items-center gap-2 rounded-xl ${ctaTone} transition px-4 py-2.5 text-sm font-semibold`}>
       {t('today.heardPitchOpenBrowser')}
     </a>
   )
@@ -472,7 +479,7 @@ export default function HeardPitch({ variant = 'full', onReadPassage }) {
           {hasAny && <p className="text-[13px] text-slate-300 whitespace-nowrap tabular-nums">{t('today.heardPitchCaught', { n: totalHearings })}</p>}
         </div>
         {auto.supported ? (
-          <button onClick={() => { setExpanded(true); auto.start() }} className="inline-flex items-center gap-2 rounded-xl bg-[#FF6B57] hover:bg-[#FF7F6E] transition px-3.5 py-2 text-sm font-semibold text-white shrink-0">
+          <button onClick={() => { setExpanded(true); auto.start() }} className={`inline-flex items-center gap-2 rounded-xl ${ctaTone} transition px-3.5 py-2 text-sm font-semibold shrink-0`}>
             {t('today.heardPitchAutoCta')}
           </button>
         ) : browserDoor}
@@ -519,7 +526,7 @@ export default function HeardPitch({ variant = 'full', onReadPassage }) {
           // the session in one tap; Stop is quiet text last.
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-              <a href={BOT_CHAT_URL} target="_blank" rel="noreferrer" onClick={openLink(BOT_CHAT_URL)} className="inline-flex items-center gap-2 rounded-xl bg-[#FF6B57] hover:bg-[#FF7F6E] transition px-4 py-2.5 text-sm font-semibold text-white">
+              <a href={BOT_CHAT_URL} target="_blank" rel="noreferrer" onClick={openLink(BOT_CHAT_URL)} className={`inline-flex items-center gap-2 rounded-xl ${ctaTone} transition px-4 py-2.5 text-sm font-semibold`}>
                 {t('today.heardPitchOpenBot')}
               </a>
             </div>
@@ -561,7 +568,7 @@ export default function HeardPitch({ variant = 'full', onReadPassage }) {
   const cta = auto.supported ? (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <button onClick={auto.start} className="inline-flex items-center gap-2 rounded-xl bg-[#FF6B57] hover:bg-[#FF7F6E] transition px-4 py-2.5 text-sm font-semibold text-white">
+        <button onClick={auto.start} className={`inline-flex items-center gap-2 rounded-xl ${ctaTone} transition px-4 py-2.5 text-sm font-semibold`}>
           {t('today.heardPitchAutoCta')}
         </button>
         <button onClick={hide} className="ml-auto text-xs text-slate-500 hover:text-slate-300 transition">{t('today.heardPitchHide')}</button>

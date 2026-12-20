@@ -373,7 +373,7 @@ export default function OneSession({ setActive }) {
       {!state.done && state.planNote && state.step === 0 && (
         <div className="rounded-xl bg-sky-500/10 border border-sky-500/25 px-3 py-2 flex items-center gap-2.5">
           <Mascot agent="saki" size={24} showName={false} />
-          <p className="text-xs text-slate-300 line-clamp-2"><span className="font-semibold text-white">{t('session.planPrefix', { name: 'Saki' })}</span> {state.planNoteKey
+          <p className="text-xs text-slate-300"><span className="font-semibold text-white">{t('session.planPrefix', { name: 'Saki' })}</span> {state.planNoteKey
             ? t(state.planNoteKey, { title: state.planSceneTitle, cards: state.planCardBudget, minutes: state.planMinutes, reason: t(state.planNoteVars?.reasonKey || 'planner.reasonMatched', state.planNoteVars?.reasonVars || {}) })
             : state.planNote}</p>
         </div>
@@ -381,7 +381,7 @@ export default function OneSession({ setActive }) {
 
       {/* STEP 1 — the scene */}
       {!state.done && state.step === 0 && (
-        <section className="rounded-2xl glass p-5 sm:p-6 card-glow space-y-4">
+        <section className="rounded-2xl bg-bun-800 border border-bun-600/40 p-5 sm:p-6 space-y-4">
           <div>
             <h3 className="text-xl font-bold text-white">{scene.title}</h3>
             <p className="text-xs text-slate-400">{t('session.sceneMeta', { domain: scene.domain, level: scene.level })}</p>
@@ -481,7 +481,7 @@ export default function OneSession({ setActive }) {
 
       {/* STEP 2 — up to 5 queue cards */}
       {!state.done && state.step === 1 && (
-        <section className="rounded-2xl glass p-5 sm:p-6 card-glow space-y-4">
+        <section className="rounded-2xl bg-bun-800 border border-bun-600/40 p-5 sm:p-6 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-lg font-bold text-white">{t('session.cardsTitle')}</h3>
             <span className="text-xs text-slate-400">{t('session.cardsProgress', { done: (state.ratedIds || []).length, total: sessionCards.length })}</span>
@@ -514,7 +514,7 @@ export default function OneSession({ setActive }) {
 
       {/* STEP 3 — Just ask drill (drill days, Elevation 2) */}
       {!state.done && state.step === 2 && isDrillDay && drill && (
-        <section className="rounded-2xl glass p-5 sm:p-6 card-glow space-y-4">
+        <section className="rounded-2xl bg-bun-800 border border-bun-600/40 p-5 sm:p-6 space-y-4">
           <div>
             <h3 className="text-lg font-bold text-white flex items-center gap-2"><HelpCircle size={18} className="text-teal-300" /> {t('session.justAskTitle')}</h3>
             <p className="text-xs text-slate-400">{t('session.justAskMeta', { level: drill.level })}</p>
@@ -546,7 +546,7 @@ export default function OneSession({ setActive }) {
 
       {/* STEP 3 — one listening bite */}
       {!state.done && state.step === 2 && !isDrillDay && (
-        <section className="rounded-2xl glass p-5 sm:p-6 card-glow space-y-4">
+        <section className="rounded-2xl bg-bun-800 border border-bun-600/40 p-5 sm:p-6 space-y-4">
           <div>
             <h3 className="text-lg font-bold text-white flex items-center gap-2"><Headphones size={18} className="text-teal-300" /> {t('session.listeningTitle')}</h3>
             <p className="text-xs text-slate-400">{t('session.listeningMeta', { title: bite.title, level: bite.level })}{diagnosis?.weakest === 'listening' ? t('session.listeningWeakest') : diagnosis ? t('session.listeningLevel', { estimate: diagnosis.jlptEstimate }) : ''}{t('session.listeningSuffix')}</p>
@@ -579,7 +579,7 @@ export default function OneSession({ setActive }) {
 
       {/* END — saved, complete, and the one honest question */}
       {state.done && (
-        <section className="rounded-2xl glass p-6 sm:p-8 card-glow space-y-5 text-center">
+        <section className="rounded-2xl bg-bun-800 border border-bun-600/40 p-6 sm:p-8 space-y-5 text-center">
           <CheckCircle2 size={40} className="text-emerald-400 mx-auto" />
           <div>
             <h3 className="text-2xl font-bold text-white">{isBusy ? t('session.endTitleBusy') : t('session.endTitle')}</h3>
@@ -587,6 +587,31 @@ export default function OneSession({ setActive }) {
               {t(minutesSpent === 1 ? 'session.endAboutOne' : 'session.endAboutMany', { minutes: minutesSpent })}{t('session.endSceneBit')}{!isBusy && (state.ratedIds || []).length ? t('session.endCardsBit', { count: (state.ratedIds || []).length }) : ''}{!isBusy ? t('session.endBiteBit') : ''}{t('session.endTail')}
             </p>
           </div>
+          {/* The numbers, stated plainly (UX batch, issue
+              #50, item 1): only values this state already
+              holds. A part the session never reached is
+              omitted, never filled in. */}
+          {(() => {
+            const stats = []
+            if ((state.sceneAttempts || 0) > 0) stats.push({ label: t('session.stepScene'), value: `${state.sceneBest || 0}%` })
+            if (!isBusy && (state.cardIds || []).length) stats.push({ label: t('session.stepCards'), value: `${(state.ratedIds || []).length}/${(state.cardIds || []).length}` })
+            if (!isBusy && isDrillDay && drill && state.justAskPicked !== null && state.justAskPicked !== undefined) {
+              stats.push({ label: t('session.stepJustAsk'), value: t(state.justAskPicked === drill.correct ? 'session.endStatCorrect' : 'session.endStatMissed') })
+            }
+            if (!isBusy && !isDrillDay && state.listeningPicked !== null && state.listeningPicked !== undefined) {
+              stats.push({ label: t('session.stepListening'), value: t(biteQuestion.options[state.listeningPicked]?.correct ? 'session.endStatCorrect' : 'session.endStatMissed') })
+            }
+            if (!stats.length) return null
+            return (
+              <div className="flex flex-wrap justify-center gap-2">
+                {stats.map((st) => (
+                  <span key={st.label} className="px-3 py-1.5 rounded-full bg-bun-700/60 border border-bun-600/40 text-xs text-slate-300">
+                    {st.label}: <span className="text-white font-semibold tabular-nums">{st.value}</span>
+                  </span>
+                ))}
+              </div>
+            )
+          })()}
           <div className="rounded-xl bg-bun-700/40 border border-bun-600/30 p-4 text-left">
             <p className="text-sm text-slate-200">
               {diagnosis

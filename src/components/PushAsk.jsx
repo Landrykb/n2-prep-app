@@ -60,7 +60,7 @@ export default function PushAsk() {
             <button
               onClick={turnOn}
               disabled={busy}
-              className="px-4 py-2 rounded-xl bg-[#FF6B57] hover:bg-[#FF7F6E] text-white text-sm font-bold disabled:opacity-50 flex items-center gap-1.5"
+              className="px-4 py-2 rounded-xl bg-transparent border border-white/10 hover:bg-white/5 text-slate-100 text-sm font-bold disabled:opacity-50 flex items-center gap-1.5"
             >
               {busy ? <Loader2 size={14} className="animate-spin" /> : null}
               {t('notify.askTurnOn')}

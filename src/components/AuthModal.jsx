@@ -182,7 +182,7 @@ export default function AuthModal({ variant = 'gate', initialMode = 'signin', on
                 className="w-full rounded-xl bg-bun-900 border border-bun-600/40 px-3 py-2.5 text-slate-100 placeholder-slate-500 focus:border-[#FF6B57] focus:outline-none"
                 placeholder="••••••••"
               />
-              <button type="button" onClick={() => setShow((s) => !s)} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white">
+              <button type="button" onClick={() => setShow((s) => !s)} aria-label={show ? t('auth.hidePassword') : t('auth.showPassword')} className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-400 hover:text-white">
                 {show ? <EyeOff size={18} /> : <Eye size={18} />}
               </button>
             </div>
@@ -223,7 +223,7 @@ export default function AuthModal({ variant = 'gate', initialMode = 'signin', on
           <div className="mt-8 border-t border-bun-600/30 pt-6 text-center">
             <button
               onClick={continueAsGuest}
-              className="w-full py-2.5 rounded-xl bg-bun-700/70 hover:bg-bun-700 border border-bun-600/40 text-slate-200 font-medium transition"
+              className="w-full py-2.5 rounded-xl bg-bun-700 hover:bg-bun-600 border border-bun-600/40 text-slate-200 font-medium transition"
             >
               {t('auth.continueAsGuest')}
             </button>
