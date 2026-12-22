@@ -186,9 +186,29 @@ export function readingOptions(kanji: string, on: string, kun: string, pool: str
   }
   const poolClean = [...new Set((pool || []).map((p) => kataToHira(String(p || '').trim())))]
     .filter((p) => p && !accepted.includes(p))
+  // Distractor sources, widest last (owner screenshot,
+  // 2026-12-22: a card for 座 arrived with only Show
+  // answer, no buttons). A one-kana primary like ざ has
+  // almost no mutations of its own, so the well ran dry
+  // and the quiz silently vanished. Widen it: mutations
+  // of every accepted reading (the KUN carries 座 here),
+  // then the primary's own row family, plain and voiced,
+  // with the primary's first kana swapped through it.
   const muts = mutations(primary).filter((m) => !accepted.includes(m))
+  const otherMuts = accepted
+    .filter((a) => a !== primary)
+    .flatMap((a) => mutations(a))
+    .filter((m) => !accepted.includes(m))
+  const first = [...primary][0]
+  const base = UNDAKUTEN[first] || first
+  const row = ROWS.find((r) => r.includes(base)) || ''
+  const rowFamily = [...row]
+    .flatMap((c) => [c, DAKUTEN[c]].filter(Boolean))
+    .filter((c) => c !== first)
+    .map((c) => c + primary.slice([...primary][0].length))
+    .filter((m) => !accepted.includes(m))
   const distractors: string[] = []
-  for (const cand of [...shuffle(poolClean), ...shuffle(muts)]) {
+  for (const cand of [...shuffle(poolClean), ...shuffle(muts), ...shuffle(otherMuts), ...shuffle(rowFamily)]) {
     if (distractors.length >= 3) break
     if (!distractors.includes(cand)) distractors.push(cand)
   }
