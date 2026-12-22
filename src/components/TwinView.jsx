@@ -321,7 +321,7 @@ function YourLevelCard({ setActive }) {
         key={band}
         onClick={() => pick(band)}
         aria-pressed={active}
-        className={`px-3.5 py-2 rounded-xl text-sm font-semibold border transition-colors ${active
+        className={`px-3.5 py-2 min-h-[44px] rounded-xl text-sm font-semibold border transition-colors ${active
           ? 'bg-[#FF6B57]/15 border-[#FF6B57] text-white'
           : 'bg-bun-700 hover:bg-bun-600 border-white/10 text-slate-200'}`}
       >
@@ -365,7 +365,7 @@ function YourLevelCard({ setActive }) {
         {bandButton('N7', 'N7+ 😂')}
         <button
           onClick={pickNotSure}
-          className="px-3.5 py-2 rounded-xl text-sm font-medium border border-white/10 bg-transparent hover:bg-white/5 text-slate-300 transition-colors"
+          className="px-3.5 py-2 min-h-[44px] rounded-xl text-sm font-medium border border-white/10 bg-transparent hover:bg-white/5 text-slate-300 transition-colors"
         >
           {t('twin.level.notSure')}
         </button>

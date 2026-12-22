@@ -72,7 +72,7 @@ export default function ProgressCard({ setActive, daysToExam }) {
           <ClipboardCheck size={18} className="text-[#C39BD3]" /> {t('progress.title')}
         </h2>
         {history === null ? null : last ? (
-          <button onClick={() => setActive('mock')} className="text-xs px-3 py-1.5 rounded-lg bg-[#FF6B57]/20 text-[#FF8A75] hover:bg-[#FF6B57]/30 transition font-medium">
+          <button onClick={() => setActive('mock')} className="text-xs px-3 py-1.5 rounded-lg bg-transparent border border-white/10 text-slate-200 hover:bg-white/5 transition font-medium">
             {t('progress.takeAnother')}
           </button>
         ) : null}
@@ -81,7 +81,7 @@ export default function ProgressCard({ setActive, daysToExam }) {
       {history === null ? null : !last ? (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <p className="text-sm text-slate-400">{t('progress.emptyText')}</p>
-          <button onClick={() => setActive('mock')} className="shrink-0 px-5 py-2.5 rounded-xl bg-[#FF6B57] hover:bg-[#FF7F6E] text-white text-sm font-medium transition">
+          <button onClick={() => setActive('mock')} className="shrink-0 px-5 py-2.5 rounded-xl bg-transparent border border-white/10 hover:bg-white/5 text-slate-100 text-sm font-medium transition">
             {t('progress.emptyCta')}
           </button>
         </div>

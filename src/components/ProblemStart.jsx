@@ -5,6 +5,7 @@ import { loadMetrics } from '../lib/metrics.js'
 import { saveDeclaredLevel } from '../lib/learnerState.js'
 import { BANDS } from '../lib/readerFit.js'
 import { useLanguage } from '../hooks/useLanguage.js'
+import Skeleton, { SkeletonText } from './Skeleton.jsx'
 
 // "Start with your problem" onboarding — three questions, saved to
 // localStorage (jpn:profile:v1), dismissible, re-openable from Today.
@@ -20,6 +21,16 @@ export function OnboardingFlow({ initial, onDone, onClose, setActive }) {
   const [proofTarget, setProofTarget] = useState(initial?.proofTarget || '')
   const [realLifeGoal, setRealLifeGoal] = useState(initial?.realLifeGoal || '')
   const [savedProfile, setSavedProfile] = useState(null) // first-run handoff panel
+  // UX batch (issue #50, items 6 + 11): the build tap shows a
+  // pressed state and a plan-shaped skeleton while the plan is
+  // put together, and Q1's six personas arrive in two sub-steps
+  // of three, Q2's pains behind a Show more reveal.
+  const [building, setBuilding] = useState(false)
+  const [personaPage, setPersonaPage] = useState(() => {
+    const i = PERSONAS.findIndex((p) => p.id === (initial?.persona || ''))
+    return i >= 3 ? 1 : 0
+  })
+  const [painsOpen, setPainsOpen] = useState(false)
 
   const togglePain = (id) => setPains((cur) => (cur.includes(id) ? cur.filter((p) => p !== id) : [...cur, id]))
   const complete = persona && pains.length && proofTarget
@@ -31,6 +42,22 @@ export function OnboardingFlow({ initial, onDone, onClose, setActive }) {
     setSavedProfile(profile) // first run: hand off, don't just close
   }
 
+  // The tap answers at once (pressed state + skeleton); the
+  // saved profile and the handoff land a beat later, into the
+  // shape the skeleton promised.
+  const startBuild = () => {
+    if (!complete || building) return
+    setBuilding(true)
+    window.setTimeout(finish, 450)
+  }
+
+  const visiblePersonas = PERSONAS.slice(personaPage * 3, personaPage * 3 + 3)
+  // A pain already picked from the hidden half (editing an
+  // existing problem) keeps the full list open: a selection
+  // never hides behind the reveal.
+  const painsExpanded = painsOpen || pains.some((id) => PAINS.findIndex((p) => p.id === id) >= 4)
+  const visiblePains = painsExpanded ? PAINS : PAINS.slice(0, 4)
+
   const handoff = (view) => {
     onDone?.(savedProfile)
     setActive?.(view)
@@ -38,7 +65,7 @@ export function OnboardingFlow({ initial, onDone, onClose, setActive }) {
 
   if (savedProfile) {
     return (
-      <div className="rounded-3xl glass p-6 sm:p-8 card-glow space-y-5 border border-[#FF6B57]/25">
+      <div className="rounded-3xl bg-bun-800 p-6 sm:p-8 space-y-5 border border-[#FF6B57]/25">
         <div>
           <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#FF8A75] mb-1"><Compass size={14} /> {t('problem.eyebrow')}</p>
           <h2 className="text-2xl font-bold text-white">{t('problem.nextTitle')}</h2>
@@ -64,7 +91,7 @@ export function OnboardingFlow({ initial, onDone, onClose, setActive }) {
   }
 
   return (
-    <div className="rounded-3xl glass p-6 sm:p-8 card-glow space-y-7 border border-[#FF6B57]/25">
+    <div className="rounded-3xl bg-bun-800 p-6 sm:p-8 space-y-7 border border-[#FF6B57]/25">
       <div className="flex items-start justify-between gap-4">
         <div>
           <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#FF8A75] mb-1"><Compass size={14} /> {t('problem.eyebrow')}</p>
@@ -77,35 +104,43 @@ export function OnboardingFlow({ initial, onDone, onClose, setActive }) {
       <section className="space-y-3">
         <h3 className="text-sm font-bold text-white">{t('problem.q1')}</h3>
         <div className="grid gap-2 sm:grid-cols-2">
-          {PERSONAS.map((p) => (
-            <button key={p.id} onClick={() => setPersona(p.id)} className={`text-left rounded-xl border p-3 transition ${persona === p.id ? 'bg-[#FF6B57]/20 border-[#FF6B57]/50' : 'bg-bun-700/40 border-bun-600/30 hover:bg-bun-700/60'}`}>
+          {visiblePersonas.map((p) => (
+            <button key={p.id} onClick={() => setPersona(p.id)} className={`text-left rounded-xl border p-3 transition ${persona === p.id ? 'bg-[#FF6B57]/20 border-[#FF6B57]/50' : 'bg-bun-800 border-bun-600/30 hover:bg-bun-700'}`}>
               <p className="text-sm font-semibold text-white">{t(p.labelKey)}</p>
               <p className="text-xs text-slate-400 mt-0.5">{t(p.descKey)}</p>
             </button>
           ))}
         </div>
+        <button onClick={() => setPersonaPage((pg) => (pg === 0 ? 1 : 0))} className="text-xs text-slate-400 hover:text-slate-200 transition">
+          {t(personaPage === 0 ? 'problem.q1More' : 'problem.q1Back')}
+        </button>
       </section>
 
       <section className="space-y-3">
         <h3 className="text-sm font-bold text-white">{t('problem.q2')} <span className="text-slate-400 font-normal">{t('problem.q2Hint')}</span></h3>
         <div className="grid gap-2 sm:grid-cols-2">
-          {PAINS.map((p) => {
+          {visiblePains.map((p) => {
             const on = pains.includes(p.id)
             return (
-              <button key={p.id} onClick={() => togglePain(p.id)} className={`text-left rounded-xl border p-3 transition ${on ? 'bg-rose-500/10 border-rose-500/40' : 'bg-bun-700/40 border-bun-600/30 hover:bg-bun-700/60'}`}>
+              <button key={p.id} onClick={() => togglePain(p.id)} className={`text-left rounded-xl border p-3 transition ${on ? 'bg-rose-500/10 border-rose-500/40' : 'bg-bun-800 border-bun-600/30 hover:bg-bun-700'}`}>
                 <p className="text-sm font-semibold text-white flex items-center gap-2">{on ? <CheckCircle2 size={15} className="text-rose-300 shrink-0" /> : <Circle size={15} className="text-slate-500 shrink-0" />}{t(p.labelKey)}</p>
                 <p className="text-xs text-slate-400 mt-0.5 ml-6">{t(p.descKey)}</p>
               </button>
             )
           })}
         </div>
+        {!painsExpanded && (
+          <button onClick={() => setPainsOpen(true)} className="text-xs text-slate-400 hover:text-slate-200 transition">
+            {t('problem.q2More')}
+          </button>
+        )}
       </section>
 
       <section className="space-y-3">
         <h3 className="text-sm font-bold text-white">{t('problem.q3')}</h3>
         <div className="grid gap-2 sm:grid-cols-2">
           {PROOF_TARGETS.map((target) => (
-            <button key={target.id} onClick={() => setProofTarget(target.id)} className={`text-left rounded-xl border p-3 transition ${proofTarget === target.id ? 'bg-emerald-500/10 border-emerald-500/40' : 'bg-bun-700/40 border-bun-600/30 hover:bg-bun-700/60'}`}>
+            <button key={target.id} onClick={() => setProofTarget(target.id)} className={`text-left rounded-xl border p-3 transition ${proofTarget === target.id ? 'bg-emerald-500/10 border-emerald-500/40' : 'bg-bun-800 border-bun-600/30 hover:bg-bun-700'}`}>
               <p className="text-sm font-semibold text-white">{t(target.labelKey)}</p>
               <p className="text-xs text-slate-400 mt-0.5">{t(target.descKey)}</p>
             </button>
@@ -117,9 +152,16 @@ export function OnboardingFlow({ initial, onDone, onClose, setActive }) {
         )}
       </section>
 
-      <button onClick={finish} disabled={!complete} className="w-full sm:w-auto px-6 py-3 rounded-xl bg-[#FF6B57] hover:bg-[#FF7F6E] disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm transition">
+      <button onClick={startBuild} disabled={!complete || building} aria-busy={building || undefined} className={`w-full sm:w-auto px-6 py-3 rounded-xl font-semibold text-sm transition ${complete ? 'bg-[#FF6B57] hover:bg-[#FF7F6E] text-white' : 'bg-bun-700 text-slate-400 cursor-not-allowed'} ${building ? 'opacity-80 scale-[0.99]' : ''}`}>
         {t('problem.buildCta')}
       </button>
+      {building && (
+        <div role="status" aria-label={t('problem.buildCta')} className="rounded-2xl bg-bun-800 border border-bun-600/40 p-5 space-y-3">
+          <Skeleton className="h-6 w-44" />
+          <SkeletonText lines={2} />
+          <Skeleton className="h-11 w-48 rounded-xl" />
+        </div>
+      )}
       {!complete && <p className="text-xs text-slate-500 -mt-4">{t('problem.incompleteHint')}</p>}
     </div>
   )
