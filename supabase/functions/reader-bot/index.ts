@@ -3291,6 +3291,44 @@ serve(async (req: Request) => {
       }
     }
 
+    // Everyday words (owner, 2026-12-23): the words a
+    // kanji actually lives in, built from the JMdict
+    // common subset by scripts/build-card-words.mjs and
+    // fetched like the other card data. Fail-open.
+    let cardWordsCache: Record<string, Array<[string, string, string]>> | null = null
+    const cardWordsFor = async (kanji: string): Promise<Array<[string, string, string]>> => {
+      try {
+        if (!cardWordsCache) {
+          const res = await fetch('https://yonde.bleepx.dev/data/kanjidb/card-words.json')
+          const d = res.ok ? await res.json() : null
+          if (d?.words) cardWordsCache = d.words
+        }
+        return cardWordsCache?.[kanji] ?? []
+      } catch {
+        return []
+      }
+    }
+
+    // Field notes (owner, 2026-12-23): where a kanji is
+    // met in Japanese life, the situations and the place
+    // names, authored in public/data/kanjidb/
+    // field-notes.json. Sparse and honest: no note, no
+    // section. Fail-open like the rest.
+    type FieldNote = { meet?: string; see?: string; place?: string }
+    let fieldNotesCache: Record<string, FieldNote> | null = null
+    const fieldNoteFor = async (kanji: string): Promise<FieldNote | null> => {
+      try {
+        if (!fieldNotesCache) {
+          const res = await fetch('https://yonde.bleepx.dev/data/kanjidb/field-notes.json')
+          const d = res.ok ? await res.json() : null
+          if (d?.notes) fieldNotesCache = d.notes
+        }
+        return fieldNotesCache?.[kanji] ?? null
+      } catch {
+        return null
+      }
+    }
+
     // The hint ladder (owner, 2026-12-23): on the
     // question, the learner can ASK for help, one rung at
     // a time. First the memory hook (what the parts say),
@@ -4126,13 +4164,17 @@ serve(async (req: Request) => {
         .eq('user_id', userId).eq('kanji', kanji).maybeSingle()
       return (data ?? null) as CardRow | null
     }
-    // The explain reply for a card: the answer face itself,
-    // captioned with what the bot actually knows in this
-    // process: the readings, the sound family, and one
-    // common word with its reading and meaning from the
-    // deck gloss. (The card image carries the meaning and
-    // the memory hook; the bot has no text copy of either.)
-    const explainCardReaction = async (chatId: number, messageId: number, kanji: string) => {
+    // The explain reply for a card (owner, 2026-12-23,
+    // deepened the same day): the answer face, captioned
+    // with the readings, the memory hook, the sound
+    // family, the everyday words the kanji lives in, and
+    // its field note: where you will actually meet it,
+    // the situations, and a place name when it has one.
+    // The reply is itself a reaction target, so reacting
+    // to the explanation works like reacting to the card.
+    const explainCardReaction = async (
+      chatId: number, messageId: number, kanji: string, ownerUserId?: string | null,
+    ) => {
       const readings = await readingsFor(kanji)
       const [on, kun] = readings ?? ['', '']
       const primary = kataToHira(String(on || '').split('・')[0].trim())
@@ -4143,23 +4185,47 @@ serve(async (req: Request) => {
       if (on) readingBits.push(`ON ${on}`)
       if (kun) readingBits.push(`KUN ${kun}`)
       if (readingBits.length) lines.push(readingBits.join(' · '))
+      const hook = await hookFor(kanji)
+      if (hook) lines.push(hook)
       const key = await soundKeyFor(kanji)
       if (key) lines.push(`Sound family: ${key.part} reads ${key.reading}. Family: ${key.members}`)
-      const glossBook = DECK_GLOSS as Record<string, { reading: string; meaning: string }>
-      for (const [word, g] of Object.entries(glossBook)) {
-        if (word.length >= 2 && word.includes(kanji)) {
-          lines.push(`In a word: ${word} (${g.reading}): ${g.meaning}`)
-          break
+      const note = await fieldNoteFor(kanji)
+      let words = await cardWordsFor(kanji)
+      if (!words.length) {
+        const glossBook = DECK_GLOSS as Record<string, { reading: string; meaning: string }>
+        for (const [word, g] of Object.entries(glossBook)) {
+          if (word.length >= 2 && word.includes(kanji)) {
+            words = [[word, g.reading, g.meaning]]
+            break
+          }
         }
       }
+      const buildLines = (wordCount: number): string[] => {
+        const out = [...lines]
+        if (words.length) {
+          out.push('Words you will meet:')
+          for (const [w, r, g] of words.slice(0, wordCount)) out.push(`${w} (${r}): ${g}`)
+        }
+        if (note?.meet) out.push(`Look for it: ${note.meet}`)
+        if (note?.see) out.push(note.see)
+        if (note?.place) out.push(note.place)
+        return out
+      }
+      let caption = buildLines(4).join('\n')
+      if (caption.length > 1000) caption = buildLines(2).join('\n')
+      if (caption.length > 1000) caption = buildLines(0).join('\n')
       const url = await cardSignedUrl(kanji, 'answer')
       if (url) {
-        await tg(botToken, 'sendPhoto', {
-          chat_id: chatId, photo: url, caption: lines.join('\n'),
+        const sent = await tg(botToken, 'sendPhoto', {
+          chat_id: chatId, photo: url, caption,
           reply_parameters: { message_id: messageId },
-        }).catch(() => null)
-      } else if (lines.length) {
-        await reactionReply(chatId, messageId, lines.join('\n'))
+        }).catch(() => null) as { ok?: boolean; result?: { message_id?: number } } | null
+        const newId = Number(sent?.result?.message_id ?? 0)
+        if (sent?.ok && newId) {
+          await recordReactionTarget(chatId, newId, 'card', kanji, ownerUserId ?? null)
+        }
+      } else if (caption) {
+        await reactionReply(chatId, messageId, caption)
       }
     }
     const reactionPassageKanji = async (passage: Record<string, unknown>): Promise<string[]> => {
@@ -4328,7 +4394,7 @@ serve(async (req: Request) => {
               kanji = String(round.kanji)
             }
             if (emoji === '🤔') {
-              await explainCardReaction(chatId, messageId, kanji)
+              await explainCardReaction(chatId, messageId, kanji, target.owner_user_id)
             } else if (emoji === '👍') {
               // The light mark (owner, 2026-12-23): seen,
               // still working on it. No points, no keep,
