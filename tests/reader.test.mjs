@@ -561,8 +561,29 @@ check('cold start end-to-end (seeded bank shape): an empty known set yields a ca
 // footer labels which basis was used.
 
 check('resolveBand: a diagnosis overrides a declared band, always', () => {
+  // No timestamps anywhere: the legacy rule. A checkup whose
+  // document carries no date keeps its always-wins rank.
   assert.deepEqual(fit.resolveBand({ diagnosisBand: 'N2', declaredBand: 'N4' }), { band: 'N2', source: 'diagnosis' })
   assert.deepEqual(fit.resolveBand({ diagnosisBand: 'N5', declaredBand: 'N1' }), { band: 'N5', source: 'diagnosis' })
+})
+
+check('resolveBand: the freshest signal wins the checkup-versus-tap race (issue #77)', () => {
+  // A tap fresher than the checkup governs the serve.
+  assert.deepEqual(
+    fit.resolveBand({ diagnosisBand: 'N2', diagnosisAt: '2026-11-07T00:00:00Z', declaredBand: 'N4', declaredAt: '2026-12-23T00:00:00Z' }),
+    { band: 'N4', source: 'declared' })
+  // A checkup fresher than the tap takes it back.
+  assert.deepEqual(
+    fit.resolveBand({ diagnosisBand: 'N2', diagnosisAt: '2026-12-23T00:00:00Z', declaredBand: 'N4', declaredAt: '2026-11-07T00:00:00Z' }),
+    { band: 'N2', source: 'diagnosis' })
+  // The in-app declaration races by the same clock.
+  assert.deepEqual(
+    fit.resolveBand({ diagnosisBand: 'N2', diagnosisAt: '2026-11-07T00:00:00Z', stateDeclaredBand: 'N3', stateDeclaredAt: '2026-12-23T00:00:00Z' }),
+    { band: 'N3', source: 'declared' })
+  // A fresh N7 tap beats an old checkup, joke intact.
+  assert.deepEqual(
+    fit.resolveBand({ diagnosisBand: 'N2', diagnosisAt: '2026-11-07T00:00:00Z', declaredBand: 'N7', declaredAt: '2026-12-23T00:00:00Z' }),
+    { band: 'N5', source: 'declared', joke: true })
 })
 
 check('resolveBand: declared speaks when no diagnosis; none when neither; junk is ignored', () => {

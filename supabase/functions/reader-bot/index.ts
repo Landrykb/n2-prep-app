@@ -835,6 +835,8 @@ serve(async (req: Request) => {
       const stateDeclared = (state.declaredLevel ?? null) as { band?: unknown; at?: unknown } | null
       const { band: resolvedBand, source: bandSource, joke: isJoke } = resolveBand({
         diagnosisBand: typeof estimate === 'string' ? estimate : null,
+    diagnosisAt: typeof (state.diagnosis as Record<string, unknown> | undefined)?.at === 'string'
+      ? (state.diagnosis as Record<string, unknown>).at as string : null,
         declaredBand: typeof declared === 'string' ? declared : (declared?.band ?? null),
         declaredAt: declared && typeof declared === 'object' ? (declared.at ?? null) : null,
         stateDeclaredBand: typeof stateDeclared?.band === 'string' ? stateDeclared.band : null,
