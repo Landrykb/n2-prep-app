@@ -4111,9 +4111,7 @@ serve(async (req: Request) => {
         await supabaseAdmin.from('reaction_actions')
           .update({ applied: false }).eq('chat_id', chatId).eq('message_id', messageId)
           .eq('user_id', telegramId).eq('emoji', emoji)
-        if (isGroup) {
-          await addGroupReactionScore(chatId, telegramId, name, -REACTION_SCORE[emoji])
-        }
+        await addGroupReactionScore(chatId, telegramId, name, -REACTION_SCORE[emoji])
       }
       if (!actAdded.length) return
 
@@ -4136,8 +4134,9 @@ serve(async (req: Request) => {
         // shows it, but a private chat has no board, so
         // the bot answers with its own eyes reaction on
         // the same message: counted, seen, no new message.
-        // Groups get no receipt; the board is theirs.
-        if (!isGroup && ['❤', '💯', '👍'].includes(emoji)) {
+        // One receipt everywhere: the systems are the
+        // same solo and in a group, so the feedback is.
+        if (['❤', '💯', '👍'].includes(emoji)) {
           await tg(botToken, 'setMessageReaction', {
             chat_id: chatId, message_id: messageId,
             reaction: [{ type: 'emoji', emoji: '👀' }],
@@ -4145,9 +4144,12 @@ serve(async (req: Request) => {
         }
         try {
           if (emoji in REACTION_SCORE) {
-            if (isGroup) {
-              await addGroupReactionScore(chatId, telegramId, name, REACTION_SCORE[emoji])
-            }
+            // One system, solo and group alike (owner,
+            // 2026-12-23: "Needs to be similar"). Reaction
+            // points land on the chat's board wherever the
+            // chat is: shared in a group, personal in a
+            // private chat, same table, same /score.
+            await addGroupReactionScore(chatId, telegramId, name, REACTION_SCORE[emoji])
             if (emoji === '❤') {
               // Hero heart, silent: the reaction itself is
               // the feedback, a reply would spam the chat
@@ -4949,6 +4951,12 @@ serve(async (req: Request) => {
             }
           }
         }
+      } else if (cmd === '/score') {
+        // The same board as groups (owner, 2026-12-23:
+        // solo and group work the same). Here it holds
+        // one row, yours: quiz points and reaction points
+        // together, exactly as a group would show them.
+        await sendMessage(botToken, chatId, await groupScoreboard(chatId))
       } else if (cmd === '/card') {
         // A card on demand in private chat (owner found it
         // missing, 2026-12-23: /card existed only as a
