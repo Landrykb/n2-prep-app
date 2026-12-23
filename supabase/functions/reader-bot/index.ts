@@ -684,6 +684,34 @@ serve(async (req: Request) => {
       try {
         const info = await tg(botToken, 'getWebhookInfo', {}) as { result?: { allowed_updates?: string[] } } | null
         const have = info?.result?.allowed_updates ?? []
+        // The command menu heals the same way (owner,
+        // 2026-12-23): /card, /quiz and /score shipped as
+        // commands but never reached the menu, because the
+        // menu is a registration of its own and nobody
+        // re-registered it. If /card is missing from
+        // Telegram's list, register the full list.
+        try {
+          const cmds = await tg(botToken, 'getMyCommands', {}) as { result?: Array<{ command: string }> } | null
+          const names = (cmds?.result ?? []).map((c) => c.command)
+          if (!names.includes('card')) {
+            await tg(botToken, 'setMyCommands', {
+              commands: [
+                { command: 'read', description: 'Send me a passage at my level' },
+                { command: 'card', description: 'Next kanji card: read it, tap the reading' },
+                { command: 'quiz', description: 'Start a group kanji round' },
+                { command: 'score', description: 'The reaction and quiz board' },
+                { command: 'app', description: 'Open Yonde: sessions, checkup, calls' },
+                { command: 'level', description: 'Tell Hori your level (one tap)' },
+                { command: 'listen', description: 'Heard Words: I keep only the words you hear' },
+                { command: 'stop', description: 'Stop listening (Heard Words session)' },
+                { command: 'start', description: 'Link this chat to your Yonde account' },
+                { command: 'unlink', description: 'Disconnect this chat from Yonde' },
+                { command: 'yonde', description: 'Show the group briefing (in a group)' },
+                { command: 'help', description: 'What I can do' },
+              ],
+            })
+          }
+        } catch { /* fail-open: the menu heals on a later cold start */ }
         if (!have.includes('message_reaction') || !have.includes('my_chat_member')) {
           await tg(botToken, 'setWebhook', {
             url: 'https://rcckuxwvqgtyvovwpxaw.supabase.co/functions/v1/reader-bot',

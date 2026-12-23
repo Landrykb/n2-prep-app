@@ -60,17 +60,25 @@ Deno.serve(async (req) => {
   const setWebhook = await tg('setWebhook', {
     url: webhookUrl,
     secret_token: webhookSecret,
-    allowed_updates: ['message', 'callback_query'],
+    // The full list, matching reader-bot's own cold-start
+    // ensure: this door must never narrow the webhook
+    // back to the pre-reactions era.
+    allowed_updates: ['message', 'callback_query', 'message_reaction', 'my_chat_member'],
   })
   const setMyCommands = await tg('setMyCommands', {
     commands: [
       { command: 'read', description: 'Send me a passage at my level' },
-      { command: 'app', description: 'Open Yonde — sessions, checkup, calls' },
-      { command: 'unlink', description: 'Disconnect this chat from Yonde' },
-      { command: 'start', description: 'Link this chat to your Yonde account' },
+      { command: 'card', description: 'Next kanji card: read it, tap the reading' },
+      { command: 'quiz', description: 'Start a group kanji round' },
+      { command: 'score', description: 'The reaction and quiz board' },
+      { command: 'app', description: 'Open Yonde: sessions, checkup, calls' },
       { command: 'level', description: 'Tell Hori your level (one tap)' },
-      { command: 'listen', description: 'Heard Words — I keep only the words you hear' },
+      { command: 'listen', description: 'Heard Words: I keep only the words you hear' },
       { command: 'stop', description: 'Stop listening (Heard Words session)' },
+      { command: 'start', description: 'Link this chat to your Yonde account' },
+      { command: 'unlink', description: 'Disconnect this chat from Yonde' },
+      { command: 'yonde', description: 'Show the group briefing (in a group)' },
+      { command: 'help', description: 'What I can do' },
     ],
   })
   // The chat Menu button is this bot's exact door (integration
