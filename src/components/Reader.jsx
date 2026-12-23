@@ -455,7 +455,6 @@ export default function Reader({ setActive, onSignIn }) {
         const state = collectLearnerState()
         const queue = Array.isArray(state.queue) ? state.queue : []
         const diagnosisBand = typeof state.diagnosis?.jlptEstimate === 'string' ? state.diagnosis.jlptEstimate : null
-        const diagnosisAt = typeof state.diagnosis?.at === 'string' ? state.diagnosis.at : null
 
         // The declared band lives on the learner's own telegram_links
         // row (owner-only RLS — TwinView's card reads the same row).
@@ -523,7 +522,7 @@ export default function Reader({ setActive, onSignIn }) {
         // declaration wins, exactly as reader-serve resolves it.
         const stateDeclaredBand = typeof state.declaredLevel?.band === 'string' ? state.declaredLevel.band : null
         const stateDeclaredAt = typeof state.declaredLevel?.at === 'string' ? state.declaredLevel.at : null
-        const { band: resolvedBand, source } = resolveBand({ diagnosisBand, diagnosisAt, declaredBand, declaredAt, stateDeclaredBand, stateDeclaredAt })
+        const { band: resolvedBand, source } = resolveBand({ diagnosisBand, declaredBand, declaredAt, stateDeclaredBand, stateDeclaredAt })
         const hasDiagnosis = source === 'diagnosis'
         const band = resolvedBand ?? 'N4' // gentle default; the footer says so
         const credit = resolvedBand ? deckCreditSet(deckLevels, resolvedBand) : null

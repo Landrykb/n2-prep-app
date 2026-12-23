@@ -824,6 +824,7 @@ serve(async (req: Request) => {
     const knownFor = (
       state: Record<string, unknown>,
       declared?: { band?: string | null; at?: string | null } | string | null,
+      serveTap?: string | null,
     ) => {
       const queue = Array.isArray(state.queue) ? state.queue : []
       const estimate = (state.diagnosis as Record<string, unknown> | undefined)?.jlptEstimate
@@ -834,13 +835,11 @@ serve(async (req: Request) => {
       // raw 'N7' normalizes to N5 + joke there and only there.
       const stateDeclared = (state.declaredLevel ?? null) as { band?: unknown; at?: unknown } | null
       const { band: resolvedBand, source: bandSource, joke: isJoke } = resolveBand({
-        diagnosisBand: typeof estimate === 'string' ? estimate : null,
-    diagnosisAt: typeof (state.diagnosis as Record<string, unknown> | undefined)?.at === 'string'
-      ? (state.diagnosis as Record<string, unknown>).at as string : null,
-        declaredBand: typeof declared === 'string' ? declared : (declared?.band ?? null),
+            declaredBand: typeof declared === 'string' ? declared : (declared?.band ?? null),
         declaredAt: declared && typeof declared === 'object' ? (declared.at ?? null) : null,
         stateDeclaredBand: typeof stateDeclared?.band === 'string' ? stateDeclared.band : null,
         stateDeclaredAt: typeof stateDeclared?.at === 'string' ? stateDeclared.at : null,
+        serveTap: serveTap ?? null,
       })
       const joke = isJoke === true
       const hasDiagnosis = bandSource === 'diagnosis'
@@ -862,7 +861,7 @@ serve(async (req: Request) => {
       // in charge). While it holds, the ratchet needs double the
       // proof (FOUNDATIONS_COMFY_TARGET) and fitted serves run
       // gentlest-first until the first ratchet completes.
-      const pace = bandSource === 'declared' && joke ? 'foundations' : 'standard'
+      const pace = (bandSource === 'declared' || bandSource === 'tap') && joke ? 'foundations' : 'standard'
       // basisBand is the resolved band itself (null when 'none'):
       // adaptive fit (amendment #4) shifts the SERVE band from it,
       // while credit above keeps following the basis untouched.
@@ -1154,7 +1153,7 @@ serve(async (req: Request) => {
       const { queue, known, encounters, hasDiagnosis, band, bandSource, basisBand, joke, pace } = knownFor(state, {
         band: declaredBand,
         at: declaredAt,
-      })
+      }, opts.serveTap ?? null)
 
       // Fit v2 (amendment #10): the rank keys every gated pick
       // below reads — seen kanji from PROVEN words only (queue
@@ -2093,8 +2092,7 @@ serve(async (req: Request) => {
         await handleRead(chatId, {
           fromLevelTap: true,
           forceStarter: true,
-          declaredBand: 'N7',
-          declaredAt: declaredAtIso,
+          serveTap: 'N7',
           lang,
         })
         return
@@ -2104,7 +2102,7 @@ serve(async (req: Request) => {
       // should feel like the passage just arrives. If nothing fits
       // even with the declared credit, the normal nothing-fits copy
       // follows — the declaration is saved either way.
-      await handleRead(chatId, { fromLevelTap: true, declaredBand: choice, declaredAt: declaredAtIso, lang })
+      await handleRead(chatId, { fromLevelTap: true, serveTap: choice, lang })
     }
 
     // ---------- feedback callback (adaptive fit, amendment #4) ----------

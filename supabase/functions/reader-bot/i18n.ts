@@ -51,6 +51,8 @@ const en: Record<string, string> = {
   'feedback.stepBack': 'Stepping back to your level',
   'footer.checkupLine': ' · the checkup sharpens this',
   'footer.declared': 'Fitted to the {band} you told me and your queue · ~{pct}% familiar (est.) · {words}',
+  'footer.tap': 'Fitted to {band} for this one read (your tap) and your queue · ~{pct}% familiar (est.) · {words}',
+  'footer.tapJoke': 'Fitted from the very beginning for this one read (your N7+ 😂 tap) and your queue · ~{pct}% familiar (est.) · {words}',
   'footer.declaredJoke': 'Fitted from the very beginning (your N7+ 😂 tap) and your queue · ~{pct}% familiar (est.) · {words}',
   'footer.defaultBandLine': ' · N4 is a gentle default — the checkup fits your real level',
   'footer.diagnosis': 'Fitted to your {band} level and your queue · ~{pct}% familiar (est.) · {words}',
@@ -70,7 +72,7 @@ const en: Record<string, string> = {
   'level.bandToast': '{band} — got it.',
   'level.introDeclared': 'You told me {band} — that is the level I fit to. Tap to change it, or take the checkup in Yonde for the sharper measure.',
   'level.introDeclaredJoke': 'You told me N7+ 😂 — I read that as: start me at the very beginning, at an easy pace. Tap to change it, or take the checkup in Yonde for the sharper measure.',
-  'level.introDiagnosis': 'Your checkup put you at {band}, and it is your freshest signal, so I fit to it. A tap below takes over from now: the freshest of checkup and tap always wins, and a new checkup can take it back.',
+  'level.introDiagnosis': 'Your checkup put you at {band}, and that stays your level. A tap below changes only your next passage: one read at that level, then straight back to {band}.',
   'level.n7Toast': 'N7+ 😂 — noted',
   'level.noneToast': 'No problem — we start easy.',
   'level.notSure': 'Not sure',
@@ -182,6 +184,8 @@ const fr: Record<string, string> = {
   'feedback.stepBack': 'Retour à ton niveau',
   'footer.checkupLine': ' · le bilan précise cela',
   'footer.declared': 'Ajusté au {band} que tu m\'as indiqué et à ta file · ~{pct}% familier (est.) · {words}',
+  'footer.tap': 'Ajusté en {band} pour cette lecture seulement (ton toucher) et ta file · ~{pct}% familier (est.) · {words}',
+  'footer.tapJoke': 'Ajusté depuis le tout début pour cette lecture seulement (ton toucher N7+ 😂) et ta file · ~{pct}% familier (est.) · {words}',
   'footer.declaredJoke': 'Ajusté depuis le tout début (ton toucher N7+ 😂) et ta file · ~{pct}% familier (est.) · {words}',
   'footer.defaultBandLine': ' · N4 par défaut — le bilan ajuste à ton vrai niveau',
   'footer.diagnosis': 'Ajusté à ton niveau {band} et à ta file · ~{pct}% familier (est.) · {words}',
@@ -201,7 +205,7 @@ const fr: Record<string, string> = {
   'level.bandToast': '{band} — compris.',
   'level.introDeclared': 'Tu m\'as dit {band} — c\'est le niveau auquel je m\'ajuste. Touche pour changer, ou fais le bilan dans Yonde pour une mesure plus précise.',
   'level.introDeclaredJoke': 'Tu m\'as dit N7+ 😂 — je comprends : pars du tout début, à un rythme facile. Touche pour changer, ou fais le bilan dans Yonde pour une mesure plus précise.',
-  'level.introDiagnosis': 'Ton bilan t\'a placé en {band}, et c\'est ton signal le plus récent, donc je m\'y ajuste. Un toucher ci-dessous prend le relais à partir de maintenant : le plus récent du bilan et du toucher gagne toujours, et un nouveau bilan peut reprendre la main.',
+  'level.introDiagnosis': 'Ton bilan t\'a placé en {band}, et ce niveau reste le tien. Un toucher ci-dessous ne change que ton prochain texte : une lecture à ce niveau, puis retour direct en {band}.',
   'level.n7Toast': 'N7+ 😂 — noté',
   'level.noneToast': 'Pas de problème — on commence facile.',
   'level.notSure': 'Je ne sais pas',
@@ -313,6 +317,8 @@ const ja: Record<string, string> = {
   'feedback.stepBack': 'あなたのレベルに戻します',
   'footer.checkupLine': ' · チェックアップで精度アップ',
   'footer.declared': 'あなたが教えてくれた{band}とキューに合わせました · 約{pct}%は既知（推定） · {words}',
+  'footer.tap': '今回だけあなたのタップで{band}とキューに合わせました · 約{pct}%は既知（推定） · {words}',
+  'footer.tapJoke': '今回だけあなたのN7+ 😂タップで、いちばん最初からとキューに合わせました · 約{pct}%は既知（推定） · {words}',
   'footer.declaredJoke': 'いちばん最初から（あなたのN7+ 😂タップ）とキューに合わせました · 約{pct}%は既知（推定） · {words}',
   'footer.defaultBandLine': ' · 既定はN4 — チェックアップで実力に合わせます',
   'footer.diagnosis': 'あなたの{band}レベルとキューに合わせました · 約{pct}%は既知（推定） · {words}',
@@ -332,7 +338,7 @@ const ja: Record<string, string> = {
   'level.bandToast': '{band} — 了解です。',
   'level.introDeclared': 'あなたは{band}と教えてくれました — それが、私が合わせるレベルです。変更するにはタップしてください。もっと正確な測定には、Yondeのチェックアップを使ってください。',
   'level.introDeclaredJoke': 'あなたはN7+ 😂と教えてくれました — いちばん最初から、やさしいペースで、という意味だと受け取りました。変更するにはタップしてください。もっと正確な測定には、Yondeのチェックアップを使ってください。',
-  'level.introDiagnosis': 'チェックアップでは{band}で、それが一番新しい信号なので、それに合わせています。下のタップは今から有効になります：チェックアップとタップのうち、新しい方が常に勝ちます。新しいチェックアップで取り戻すこともできます。',
+  'level.introDiagnosis': 'チェックアップでは{band}で、そのレベルがあなたの基準のままです。下のタップで変わるのは次の1つだけです：そのレベルで1つ読んだら、すぐ{band}に戻ります。',
   'level.n7Toast': 'N7+ 😂 — メモしました',
   'level.noneToast': '大丈夫です — やさしく始めましょう。',
   'level.notSure': 'わからない',
@@ -500,6 +506,10 @@ export function botFittedFooter(
   }
   let out = opts.bandSource === 'diagnosis'
     ? bt(lang, 'footer.diagnosis', vars)
+    : opts.bandSource === 'tap' && opts.joke
+      ? bt(lang, 'footer.tapJoke', vars) + bt(lang, 'footer.foundationsLine')
+      : opts.bandSource === 'tap'
+        ? bt(lang, 'footer.tap', vars)
     : opts.bandSource === 'declared' && opts.joke
       ? bt(lang, 'footer.declaredJoke', vars) + bt(lang, 'footer.foundationsLine')
       : opts.bandSource === 'declared'
