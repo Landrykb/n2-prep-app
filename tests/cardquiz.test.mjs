@@ -56,3 +56,13 @@ assert.ok(!kou.options.includes('ぎょう'))
 assert.equal(readingOptions('x', '', '', [], 1), null)
 
 console.log('cardquiz: grading checks passed')
+
+// One-kana ON with an empty breaker pool still gets its
+// four buttons (owner screenshot, 2026-12-22: 座 arrived
+// with only Show answer).
+const za = readingOptions('座', 'ザ', 'すわ(る)', [], 11)
+assert.ok(za, '座 options exist')
+assert.equal(za.options.length, 4)
+assert.equal(za.options[za.correctIndex], 'ざ')
+assert.ok(!za.options.filter((o, i) => i !== za.correctIndex).includes('すわる'))
+console.log('cardquiz: za regression ok')

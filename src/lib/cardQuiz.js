@@ -188,8 +188,25 @@ export function readingOptions(kanji, on, kun, pool = [], seed = 0) {
   const poolClean = [...new Set((pool || []).map((p) => kataToHira(String(p || '').trim())))]
     .filter((p) => p && !accepted.includes(p))
   const muts = mutations(primary).filter((m) => !accepted.includes(m))
+  // Widened distractor well (mirror of cardQuiz.ts,
+  // 2026-12-22): a one-kana primary like ざ has almost
+  // no mutations of its own, so the quiz silently
+  // vanished on cards like 座. Mutations of every
+  // accepted reading, then the primary's row family.
+  const otherMuts = accepted
+    .filter((a) => a !== primary)
+    .flatMap((a) => mutations(a))
+    .filter((m) => !accepted.includes(m))
+  const first = [...primary][0]
+  const base = UNDAKUTEN[first] || first
+  const row = ROWS.find((r) => r.includes(base)) || ''
+  const rowFamily = [...row]
+    .flatMap((c) => [c, DAKUTEN[c]].filter(Boolean))
+    .filter((c) => c !== first)
+    .map((c) => c + primary.slice([...primary][0].length))
+    .filter((m) => !accepted.includes(m))
   const distractors = []
-  for (const cand of [...shuffle(poolClean), ...shuffle(muts)]) {
+  for (const cand of [...shuffle(poolClean), ...shuffle(muts), ...shuffle(otherMuts), ...shuffle(rowFamily)]) {
     if (distractors.length >= 3) break
     if (!distractors.includes(cand)) distractors.push(cand)
   }
