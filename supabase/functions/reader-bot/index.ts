@@ -4132,14 +4132,18 @@ serve(async (req: Request) => {
         // reactions (heart, 100, thumbs up) do real work
         // with no reply by design; in a group the board
         // shows it, but a private chat has no board, so
-        // the bot answers with its own eyes reaction on
+        // the bot answers with its own robot reaction on
         // the same message: counted, seen, no new message.
+        // The robot is the stand-in signature; the Yonde
+        // icon itself can replace it once a custom emoji
+        // set exists for the bot (see the note in the
+        // report to the owner, 2026-12-23).
         // One receipt everywhere: the systems are the
         // same solo and in a group, so the feedback is.
         if (['❤', '💯', '👍'].includes(emoji)) {
           await tg(botToken, 'setMessageReaction', {
             chat_id: chatId, message_id: messageId,
-            reaction: [{ type: 'emoji', emoji: '👀' }],
+            reaction: [{ type: 'emoji', emoji: '🤖' }],
           }).catch(() => null)
         }
         try {
