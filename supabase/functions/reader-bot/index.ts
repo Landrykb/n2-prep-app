@@ -3220,13 +3220,13 @@ serve(async (req: Request) => {
       if (error) console.error('reader-bot: kanji card register failed', error.message)
     }
 
-    const enqueueCardJob = async (userId: string, kanji: string) => {
+    const enqueueCardJob = async (userId: string, kanji: string, chatId?: number) => {
       const { data: existing } = await supabaseAdmin.from('voice_jobs')
         .select('id').eq('kind', 'card').eq('text', kanji)
         .in('status', ['pending', 'claimed']).limit(1)
       if (existing && existing.length > 0) return
       const { error } = await supabaseAdmin.from('voice_jobs')
-        .insert({ user_id: userId, kind: 'card', text: kanji, status: 'pending' })
+        .insert({ user_id: userId, kind: 'card', text: kanji, status: 'pending', ...(chatId ? { chat_id: chatId } : {}) })
       if (error) {
         console.error('reader-bot: card job insert failed', error.message)
         return
@@ -3317,7 +3317,7 @@ serve(async (req: Request) => {
       if (error) console.error('reader-bot: card quiz state write failed')
     }
 
-    type QuizCtx = { pos: number; total: number; familyLabel: string }
+    type QuizCtx = { pos: number; total: number; familyLabel: string; onDemandChat?: number }
     const sendKanjiCard = async (
       chatId: number,
       row: CardRow,
@@ -3331,7 +3331,7 @@ serve(async (req: Request) => {
       const questionUrl = await cardSignedUrl(row.kanji, 'question')
       const answerUrl = questionUrl ? await cardSignedUrl(row.kanji, 'answer') : null
       if (!questionUrl || !answerUrl) {
-        await enqueueCardJob(row.user_id, row.kanji)
+        await enqueueCardJob(row.user_id, row.kanji, ctx?.onDemandChat)
         return { status: 'queued', messageId: 0, options: [] }
       }
       const hint = await soundHintFor(row.kanji)
@@ -3403,12 +3403,12 @@ serve(async (req: Request) => {
     // Start a quiz batch: first question out, the rest wait
     // their turn. Family batches carry their label so the
     // pattern is named while it builds.
-    const startCardQuiz = async (chatId: number, rows: CardRow[], familyLabel: string) => {
-      if (!rows.length) return
+    const startCardQuiz = async (chatId: number, rows: CardRow[], familyLabel: string, onDemand = false) => {
+      if (!rows.length) return 'empty'
       const first = await sendKanjiCard(chatId, rows[0], {
-        pos: 1, total: rows.length, familyLabel,
+        pos: 1, total: rows.length, familyLabel, onDemandChat: onDemand ? chatId : undefined,
       })
-      if (first.status !== 'sent') return
+      if (first.status !== 'sent') return first.status
       await saveCardQuiz(rows[0].user_id, {
         queue: rows.slice(1).map((r) => r.kanji),
         current: rows[0].kanji,
@@ -3419,6 +3419,7 @@ serve(async (req: Request) => {
         familyLabel,
         options: first.options,
       })
+      return 'sent'
     }
 
     const speakReading = async (chatId: number, reading: string) => {
@@ -3621,9 +3622,25 @@ serve(async (req: Request) => {
 
     const handleCardJob = async (jobId: string) => {
       const { data: job } = await supabaseAdmin.from('voice_jobs')
-        .select('id, text, status').eq('id', jobId).eq('kind', 'card').maybeSingle()
+        .select('id, text, status, chat_id').eq('id', jobId).eq('kind', 'card').maybeSingle()
       if (!job) return json({ ok: false, error: 'Job not found' }, 404)
       if (job.status !== 'done') return json({ ok: true, skipped: String(job.status) })
+      // An on-demand job (a learner just tapped /card and
+      // is waiting) delivers itself the moment its faces
+      // land (owner, 2026-12-23). Jobs without a chat keep
+      // the calm rule below: the dispatch sweep delivers.
+      if (job.chat_id) {
+        const { data: link } = await supabaseAdmin.from('telegram_links')
+          .select('user_id').eq('chat_id', job.chat_id).maybeSingle()
+        const { data: row } = link?.user_id
+          ? await supabaseAdmin.from('kanji_cards')
+            .select('user_id, kanji, sends, first_seen_at')
+            .eq('user_id', link.user_id).eq('kanji', job.text).maybeSingle()
+          : { data: null }
+        await supabaseAdmin.from('voice_jobs').delete().eq('id', jobId)
+        if (row) await startCardQuiz(Number(job.chat_id), [row as CardRow], '', true)
+        return json({ ok: true, delivered: row ? 1 : 0 })
+      }
       // The render is cached in storage — and that is all
       // that happens here. Delivery belongs to the dispatch
       // sweep alone, so cards arrive in the calm batch rhythm
@@ -4152,7 +4169,7 @@ serve(async (req: Request) => {
           if (!receipt?.ok) {
             await tg(botToken, 'setMessageReaction', {
               chat_id: chatId, message_id: messageId,
-              reaction: [{ type: 'emoji', emoji: '🤖' }],
+              reaction: [{ type: 'emoji', emoji: '👀' }],
             }).catch(() => null)
           }
         }
@@ -5039,7 +5056,18 @@ serve(async (req: Request) => {
             .lt('sends', CARD_ECHO_HOURS.length)
             .order('next_due_at', { ascending: true }).limit(1)
           const row = (rows?.[0] ?? null) as CardRow | null
-          if (row) await startCardQuiz(chatId, [row], '')
+          if (row) {
+            const status = await startCardQuiz(chatId, [row], '', true)
+            if (status === 'queued') {
+              // The card's faces are not rendered yet
+              // (owner, 2026-12-23: "/card not reacting" —
+              // the first ask met total silence while the
+              // render ran). Say so, and the finished render
+              // delivers itself through handleCardJob
+              // because the job carries this chat.
+              await sendMessage(botToken, chatId, 'Drawing your next card now. It arrives here in a few seconds.')
+            }
+          }
           else await sendMessage(botToken, chatId, 'No cards are waiting right now. New ones join your deck as passages introduce new kanji.')
         }
       } else if (cmd === '/read') {
