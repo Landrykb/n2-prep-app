@@ -670,6 +670,30 @@ serve(async (req: Request) => {
     const update = (dispatchMode || voiceJobId || webChunk || webProbe || webDm) ? null : await req.json().catch(() => null)
     if (!dispatchMode && !voiceJobId && !webChunk && !webProbe && !webDm && !update) return json({ ok: true })
 
+    // Built in from the beginning (owner, 2026-12-23):
+    // reactions must not wait on anyone remembering a
+    // setup command. On the first update of a cold start,
+    // read the webhook back; if Telegram is not yet
+    // delivering message_reaction and my_chat_member,
+    // set the webhook with the full list. Idempotent:
+    // once the list matches, this costs one getWebhookInfo
+    // per cold start and never calls setWebhook again.
+    // /reactions_on stays as a manual override only.
+    if (update && !(globalThis as Record<string, unknown>).__yondeWebhookChecked) {
+      ;(globalThis as Record<string, unknown>).__yondeWebhookChecked = true
+      try {
+        const info = await tg(botToken, 'getWebhookInfo', {}) as { result?: { allowed_updates?: string[] } } | null
+        const have = info?.result?.allowed_updates ?? []
+        if (!have.includes('message_reaction') || !have.includes('my_chat_member')) {
+          await tg(botToken, 'setWebhook', {
+            url: 'https://rcckuxwvqgtyvovwpxaw.supabase.co/functions/v1/reader-bot',
+            secret_token: webhookSecret,
+            allowed_updates: ['message', 'callback_query', 'message_reaction', 'my_chat_member'],
+          })
+        }
+      } catch { /* fail-open: the webhook heals on a later cold start */ }
+    }
+
     const logEvent = async (userId: string, type: string, payload: Record<string, unknown>) => {
       const { error } = await supabaseAdmin.from('metrics_events').insert({ user_id: userId, type, payload })
       if (error) console.error(`reader-bot: metrics insert failed type=${type}`)
