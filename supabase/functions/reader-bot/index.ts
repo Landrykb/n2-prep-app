@@ -4977,6 +4977,38 @@ serve(async (req: Request) => {
             }
           }
         }
+      } else if (cmd === '/iconpack') {
+        // Owner only: read the YondeIcon emoji pack through
+        // the bot itself and save the icon's custom emoji
+        // id. His own copy of the pack is Premium-locked in
+        // his picker (Telegram gates SENDING custom emoji
+        // behind Premium), but nothing stops the bot from
+        // reading its own pack data (2026-12-23).
+        if (chatId !== 522466354) return
+        try {
+          const res = await fetch(`https://api.telegram.org/bot${botToken}/getStickerSet`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: 'YondeIcon' }),
+          })
+          const data = await res.json() as { ok?: boolean; result?: { stickers?: Array<{ custom_emoji_id?: string }> } }
+          const id = data?.result?.stickers?.[0]?.custom_emoji_id
+          if (data?.ok && id) {
+            const link = await linkByChat(chatId)
+            if (link) {
+              const row = await loadState(link.user_id)
+              const st = (row?.state ?? {}) as Record<string, unknown>
+              st.receipt_emoji_id = id
+              await supabaseAdmin.from('learner_state')
+                .upsert({ user_id: link.user_id, state: st, updated_at: new Date().toISOString() }, { onConflict: 'user_id' })
+              await sendMessage(botToken, chatId, 'Icon pack read and saved. Orion wires the receipt now.')
+            }
+          } else {
+            await sendMessage(botToken, chatId, 'The pack did not answer with an icon id. Tell Orion.')
+          }
+        } catch {
+          await sendMessage(botToken, chatId, 'The pack read failed. Tell Orion.')
+        }
       } else if (cmd === '/score') {
         // The same board as groups (owner, 2026-12-23:
         // solo and group work the same). Here it holds
