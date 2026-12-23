@@ -824,6 +824,7 @@ serve(async (req: Request) => {
     const knownFor = (
       state: Record<string, unknown>,
       declared?: { band?: string | null; at?: string | null } | string | null,
+      serveTap?: string | null,
     ) => {
       const queue = Array.isArray(state.queue) ? state.queue : []
       const estimate = (state.diagnosis as Record<string, unknown> | undefined)?.jlptEstimate
@@ -834,11 +835,11 @@ serve(async (req: Request) => {
       // raw 'N7' normalizes to N5 + joke there and only there.
       const stateDeclared = (state.declaredLevel ?? null) as { band?: unknown; at?: unknown } | null
       const { band: resolvedBand, source: bandSource, joke: isJoke } = resolveBand({
-        diagnosisBand: typeof estimate === 'string' ? estimate : null,
-        declaredBand: typeof declared === 'string' ? declared : (declared?.band ?? null),
+            declaredBand: typeof declared === 'string' ? declared : (declared?.band ?? null),
         declaredAt: declared && typeof declared === 'object' ? (declared.at ?? null) : null,
         stateDeclaredBand: typeof stateDeclared?.band === 'string' ? stateDeclared.band : null,
         stateDeclaredAt: typeof stateDeclared?.at === 'string' ? stateDeclared.at : null,
+        serveTap: serveTap ?? null,
       })
       const joke = isJoke === true
       const hasDiagnosis = bandSource === 'diagnosis'
@@ -860,7 +861,7 @@ serve(async (req: Request) => {
       // in charge). While it holds, the ratchet needs double the
       // proof (FOUNDATIONS_COMFY_TARGET) and fitted serves run
       // gentlest-first until the first ratchet completes.
-      const pace = bandSource === 'declared' && joke ? 'foundations' : 'standard'
+      const pace = (bandSource === 'declared' || bandSource === 'tap') && joke ? 'foundations' : 'standard'
       // basisBand is the resolved band itself (null when 'none'):
       // adaptive fit (amendment #4) shifts the SERVE band from it,
       // while credit above keeps following the basis untouched.
@@ -1152,7 +1153,7 @@ serve(async (req: Request) => {
       const { queue, known, encounters, hasDiagnosis, band, bandSource, basisBand, joke, pace } = knownFor(state, {
         band: declaredBand,
         at: declaredAt,
-      })
+      }, opts.serveTap ?? null)
 
       // Fit v2 (amendment #10): the rank keys every gated pick
       // below reads — seen kanji from PROVEN words only (queue
@@ -2091,8 +2092,7 @@ serve(async (req: Request) => {
         await handleRead(chatId, {
           fromLevelTap: true,
           forceStarter: true,
-          declaredBand: 'N7',
-          declaredAt: declaredAtIso,
+          serveTap: 'N7',
           lang,
         })
         return
@@ -2102,7 +2102,7 @@ serve(async (req: Request) => {
       // should feel like the passage just arrives. If nothing fits
       // even with the declared credit, the normal nothing-fits copy
       // follows — the declaration is saved either way.
-      await handleRead(chatId, { fromLevelTap: true, declaredBand: choice, declaredAt: declaredAtIso, lang })
+      await handleRead(chatId, { fromLevelTap: true, serveTap: choice, lang })
     }
 
     // ---------- feedback callback (adaptive fit, amendment #4) ----------
@@ -4175,6 +4175,30 @@ serve(async (req: Request) => {
     // heart on it landed nowhere because the reply was
     // never a target, the explain-card gap one surface
     // over).
+    // Fire-reaction card sends (issue #79): a card the
+    // fire picks may need a render first (its faces were
+    // purged, or it is brand new). A bare sendKanjiCard
+    // queues that render and goes silent, and a queued
+    // render with no chat on the job delivers nowhere:
+    // the owner fired on a finished card, the fallback
+    // card rendered six seconds later, and nothing ever
+    // arrived. Reaction sends therefore carry the chat
+    // as the job's on-demand delivery, like /card does,
+    // and a queued or failed send answers the tap.
+    const sendReactionCard = async (
+      chatId: number, messageId: number, row: CardRow,
+    ): Promise<void> => {
+      const res = await sendKanjiCard(chatId, row, {
+        pos: 1, total: 1, familyLabel: '', onDemandChat: chatId,
+      })
+      if (res.status === 'queued') {
+        await reactionReply(chatId, messageId,
+          'Drawing that card now. It arrives here in a few seconds.')
+      } else if (res.status === 'failed') {
+        await reactionReply(chatId, messageId,
+          'That card would not draw just now. It stays in your deck for its next turn.')
+      }
+    }
     const reactionReply = async (chatId: number, messageId: number, text: string) => {
       const sent = await sendMessage(botToken, chatId, text, {
         reply_parameters: { message_id: messageId },
@@ -4455,7 +4479,7 @@ serve(async (req: Request) => {
                 if (member) {
                   await registerKanjiCards(reactorId, [member])
                   const memberRow = await cardRowFor(reactorId, member)
-                  if (memberRow) await sendKanjiCard(chatId, memberRow)
+                  if (memberRow) await sendReactionCard(chatId, messageId, memberRow)
                 } else {
                   const { data: due } = await supabaseAdmin.from('kanji_cards')
                     .select('user_id, kanji, sends, first_seen_at')
@@ -4463,7 +4487,7 @@ serve(async (req: Request) => {
                     .lt('sends', CARD_ECHO_HOURS.length)
                     .order('next_due_at', { ascending: true }).limit(1)
                   const dueRow = (due?.[0] ?? null) as CardRow | null
-                  if (dueRow) await sendKanjiCard(chatId, dueRow)
+                  if (dueRow) await sendReactionCard(chatId, messageId, dueRow)
                 }
               }
             } else if (emoji === '👎') {
@@ -4538,7 +4562,7 @@ serve(async (req: Request) => {
               if (first && reactorId) {
                 await registerKanjiCards(reactorId, [first])
                 const row = await cardRowFor(reactorId, first)
-                if (row) await sendKanjiCard(chatId, row)
+                if (row) await sendReactionCard(chatId, messageId, row)
               } else if (first && isGroup) {
                 await startGroupRound(chatId, user, first)
               }
