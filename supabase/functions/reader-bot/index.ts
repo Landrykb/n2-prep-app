@@ -3273,6 +3273,52 @@ serve(async (req: Request) => {
       return k && !k.selfBreaks ? `Sound hint: ${k.part} ${k.reading}` : ''
     }
 
+    // Authored memory hooks (Elevation 1): the same
+    // one-liners the answer face prints, fetched from the
+    // app origin like the sound keys. Sparse by design
+    // (29 authored), fail-open when absent.
+    let hooksCache: Record<string, string> | null = null
+    const hookFor = async (kanji: string): Promise<string> => {
+      try {
+        if (!hooksCache) {
+          const res = await fetch('https://yonde.bleepx.dev/data/kanjidb/hooks.json')
+          const d = res.ok ? await res.json() : null
+          if (d && typeof d === 'object') hooksCache = d as Record<string, string>
+        }
+        return hooksCache?.[kanji] ?? ''
+      } catch {
+        return ''
+      }
+    }
+
+    // The hint ladder (owner, 2026-12-23): on the
+    // question, the learner can ASK for help, one rung at
+    // a time. First the memory hook (what the parts say),
+    // then how to read it (the sound family, or the trap
+    // warning when this kanji breaks from its family),
+    // then the first kana, which helps find the right
+    // button without naming it. Deterministic from the
+    // kanji's own data, so any card can serve its hints
+    // with no saved state.
+    const cardHintsFor = async (kanji: string): Promise<string[]> => {
+      const hints: string[] = []
+      const hook = await hookFor(kanji)
+      if (hook) hints.push(hook)
+      const key = await soundKeyFor(kanji)
+      if (key) {
+        hints.push(key.selfBreaks
+          ? `Trap: ${key.part} suggests ${key.reading}, but this kanji breaks from its family. It does not read that way.`
+          : `Family: ${key.members.split('').join(' ')} read ${key.reading} too, and this kanji keeps that sound.`)
+      }
+      const readings = await readingsFor(kanji)
+      if (readings) {
+        const primary = kataToHira(String(readings[0] || '').split('・')[0].trim())
+          || String(readings[1] || '').split('・')[0].replace(/[()]/g, '').trim()
+        if (primary) hints.push(`It starts with ${primary[0]}.`)
+      }
+      return hints
+    }
+
     // Card readings (issue #43): what the quiz grades
     // against, fetched from the app origin like the sound
     // keys. Fail-open: no data, no grading, Show answer
@@ -3362,6 +3408,13 @@ serve(async (req: Request) => {
             callback_data: `cardans:${row.kanji}:${row.sends + 1}:${i + j}`,
           })))
         : []
+      const hints = await cardHintsFor(row.kanji)
+      const tailRow = hints.length
+        ? [
+            { text: 'Hint', callback_data: `cardhint:${row.kanji}:0` },
+            { text: 'Show answer', callback_data: `cardshow:${row.kanji}` },
+          ]
+        : [{ text: 'Show answer', callback_data: `cardshow:${row.kanji}` }]
       const res = await tg(botToken, 'sendPhoto', {
         chat_id: chatId,
         photo: questionUrl,
@@ -3369,7 +3422,7 @@ serve(async (req: Request) => {
         reply_markup: {
           inline_keyboard: [
             ...optionRows,
-            [{ text: 'Show answer', callback_data: `cardshow:${row.kanji}` }],
+            tailRow,
           ],
         },
       }).catch(() => null) as { ok?: boolean; result?: { message_id?: number } } | null
@@ -3767,6 +3820,35 @@ serve(async (req: Request) => {
         if (showRes?.ok) {
           await recordReactionTarget(chatId, messageId, 'card', kanji, link.user_id)
         }
+        return
+      }
+      if (data.startsWith('cardhint:')) {
+        // One rung per tap (owner, 2026-12-23): the next
+        // hint joins the caption, the button counts up,
+        // and at the top of the ladder the button leaves.
+        // The caption and keyboard ride the message
+        // itself, so hints work on any card that carries
+        // the button, whenever it was sent.
+        const shown = Number(data.split(':')[2] ?? 0)
+        const hints = await cardHintsFor(kanji)
+        if (!hints.length || shown >= hints.length) { await answer('No more hints'); return }
+        const cap = String(msg.caption ?? '')
+        const next = `${cap}\nHint ${shown + 1}: ${hints[shown]}`
+        if (next.length > 1000) { await answer(hints[shown]); return }
+        const kb = ((msg.reply_markup ?? {}) as Record<string, unknown>).inline_keyboard as
+          Array<Array<{ text: string; callback_data?: string }>> | undefined
+        const newKb = (kb ?? []).map((r) => r.flatMap((b) => {
+          if (!b.callback_data?.startsWith('cardhint:')) return [b]
+          return shown + 1 < hints.length
+            ? [{ ...b, callback_data: `cardhint:${kanji}:${shown + 1}` }]
+            : []
+        })).filter((r) => r.length)
+        await tg(botToken, 'editMessageCaption', {
+          chat_id: chatId, message_id: messageId, caption: next,
+          reply_markup: { inline_keyboard: newKb },
+        }).catch(() => null)
+        await answer('')
+        await logEvent(link.user_id, 'kanji_card_sent', { kanji, action: 'hint', level: shown + 1 })
         return
       }
       if (data.startsWith('cardgot:')) {
