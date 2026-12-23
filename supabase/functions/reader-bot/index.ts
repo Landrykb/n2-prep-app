@@ -3354,7 +3354,12 @@ serve(async (req: Request) => {
       const optionRows = quizOpts
         ? [0, 2].map((i) => quizOpts.options.slice(i, i + 2).map((opt, j) => ({
             text: opt,
-            callback_data: `cardans:${row.kanji}:${i + j}`,
+            // The seed rides the button (owner, 2026-12-23):
+            // the options are a deterministic function of
+            // kanji + readings + seed, so any card ever
+            // sent can be graded from its own buttons
+            // alone, with no saved state to expire.
+            callback_data: `cardans:${row.kanji}:${row.sends + 1}:${i + j}`,
           })))
         : []
       const res = await tg(botToken, 'sendPhoto', {
@@ -3656,14 +3661,67 @@ serve(async (req: Request) => {
       if (data.startsWith('cardans:')) {
         // A tapped reading button (issue #46): grade the
         // chosen option exactly like a typed answer.
-        const idx = Number(data.split(':')[2])
+        // Buttons must always work (owner, 2026-12-23:
+        // even on cards from days ago), so grading never
+        // depends on the saved quiz alone. The saved quiz
+        // wins when it is this very message (a batch in
+        // flight continues); otherwise the options are
+        // rebuilt deterministically from the seed on the
+        // button, or, for buttons sent before seeds, from
+        // the step number in the message caption.
+        const parts = data.split(':')
+        let idx = Number(parts[2])
+        let seed: number | null = null
+        if (parts.length >= 4) { seed = Number(parts[2]); idx = Number(parts[3]) }
         const quiz = await loadCardQuiz(link.user_id)
-        if (!quiz || quiz.current !== kanji || !quiz.options?.[idx]) {
+        if (quiz && quiz.current === kanji && quiz.messageId === messageId && quiz.options?.[idx]) {
           await answer('')
+          await resolveCardQuestion(chatId, link.user_id, { ...quiz, messageId }, quiz.options[idx])
           return
         }
+        const readings = await readingsFor(kanji)
+        if (!readings || !row) { await answer(''); return }
+        if (seed === null || Number.isNaN(seed)) {
+          const cap = String(msg.caption ?? '')
+          const m = cap.match(/·\s*(\d+)\s*\//)
+          seed = m ? Number(m[1]) : row.sends
+        }
+        const key = await soundKeyFor(kanji)
+        const pool = (key?.breakers ?? []).map((b) => b.r)
+        const rebuilt = readingOptions(kanji, readings[0], readings[1], pool, seed)
+        if (!rebuilt || !rebuilt.options?.[idx]) { await answer(''); return }
         await answer('')
-        await resolveCardQuestion(chatId, link.user_id, { ...quiz, messageId }, quiz.options[idx])
+        if (!quiz || quiz.current === kanji) {
+          await resolveCardQuestion(chatId, link.user_id, {
+            queue: [], current: kanji, messageId, total: 1, done: 0, right: 0,
+            familyLabel: '', options: rebuilt.options,
+          }, rebuilt.options[idx])
+        } else {
+          // A batch for another kanji is in flight: grade
+          // this card on its own and leave the batch
+          // state untouched.
+          const graded = gradeReading(rebuilt.options[idx], readings[0], readings[1])
+          const primary = kataToHira(String(readings[0] || '').split('・')[0].trim())
+            || String(readings[1] || '').split('・')[0].replace(/[()]/g, '').trim()
+          const url = await cardSignedUrl(kanji, 'answer')
+          if (url) {
+            const editRes = await tg(botToken, 'editMessageMedia', {
+              chat_id: chatId, message_id: messageId,
+              media: { type: 'photo', media: url, caption: `${graded.correct ? `✓ ${kanji} ${primary}` : `${kanji} reads ${primary}. It comes back in a few hours.`} · ${row.sends}/${CARD_ECHO_HOURS.length}` },
+              reply_markup: { inline_keyboard: [] },
+            }).catch(() => null) as { ok?: boolean } | null
+            if (editRes?.ok) await recordReactionTarget(chatId, messageId, 'card', kanji, link.user_id)
+          }
+          if (!graded.correct) {
+            await supabaseAdmin.from('kanji_cards')
+              .update({ sends: Math.max(0, row.sends - 1), next_due_at: new Date(Date.now() + 3 * 3600_000).toISOString() })
+              .eq('user_id', link.user_id).eq('kanji', kanji)
+          }
+          await logEvent(link.user_id, 'kanji_card_sent', {
+            kanji, action: graded.correct ? 'read-correct' : 'read-wrong', send: row.sends,
+          })
+          if (primary) await speakReading(chatId, primary)
+        }
         return
       }
       if (data.startsWith('cardshow:')) {
@@ -4053,9 +4111,7 @@ serve(async (req: Request) => {
         await supabaseAdmin.from('reaction_actions')
           .update({ applied: false }).eq('chat_id', chatId).eq('message_id', messageId)
           .eq('user_id', telegramId).eq('emoji', emoji)
-        if (isGroup) {
-          await addGroupReactionScore(chatId, telegramId, name, -REACTION_SCORE[emoji])
-        }
+        await addGroupReactionScore(chatId, telegramId, name, -REACTION_SCORE[emoji])
       }
       if (!actAdded.length) return
 
@@ -4071,11 +4127,43 @@ serve(async (req: Request) => {
         const { error: claimError } = await supabaseAdmin.from('reaction_actions')
           .insert({ chat_id: chatId, message_id: messageId, user_id: telegramId, emoji, applied: true })
         if (claimError) continue
+        // The visible receipt (owner, 2026-12-23: "I
+        // reacted but I don't see anything"). The silent
+        // reactions (heart, 100, thumbs up) do real work
+        // with no reply by design; in a group the board
+        // shows it, but a private chat has no board, so
+        // the bot answers with its own robot reaction on
+        // the same message: counted, seen, no new message.
+        // The receipt is the Yonde icon (custom emoji,
+        // wired 2026-12-23), the robot its fallback.
+        // One receipt everywhere: the systems are the
+        // same solo and in a group, so the feedback is.
+        if (['❤', '💯', '👍'].includes(emoji)) {
+          // The receipt wears the Yonde icon itself: the
+          // custom emoji id from the owner's YondeIcon
+          // pack, read by the bot through /iconpack
+          // (2026-12-23). If Telegram refuses the custom
+          // emoji, the robot answers instead, so a counted
+          // reaction is never left unmarked.
+          const receipt = await tg(botToken, 'setMessageReaction', {
+            chat_id: chatId, message_id: messageId,
+            reaction: [{ type: 'custom_emoji', custom_emoji_id: '5861754666747962727' }],
+          }).catch(() => null) as { ok?: boolean } | null
+          if (!receipt?.ok) {
+            await tg(botToken, 'setMessageReaction', {
+              chat_id: chatId, message_id: messageId,
+              reaction: [{ type: 'emoji', emoji: '🤖' }],
+            }).catch(() => null)
+          }
+        }
         try {
           if (emoji in REACTION_SCORE) {
-            if (isGroup) {
-              await addGroupReactionScore(chatId, telegramId, name, REACTION_SCORE[emoji])
-            }
+            // One system, solo and group alike (owner,
+            // 2026-12-23: "Needs to be similar"). Reaction
+            // points land on the chat's board wherever the
+            // chat is: shared in a group, personal in a
+            // private chat, same table, same /score.
+            await addGroupReactionScore(chatId, telegramId, name, REACTION_SCORE[emoji])
             if (emoji === '❤') {
               // Hero heart, silent: the reaction itself is
               // the feedback, a reply would spam the chat
@@ -4728,6 +4816,28 @@ serve(async (req: Request) => {
       } catch (err) { console.error('reader-bot: voice note handling failed', err) }
       return json({ ok: true })
     }
+    // The icon receipt capture (owner walk-through,
+    // 2026-12-23): when the owner sends the bot a message
+    // carrying a custom emoji (the Yonde icon pack made
+    // for this bot in @Stickers), save its id so the
+    // reaction receipt can wear the icon instead of the
+    // robot. Owner chat only; the id lands in his own
+    // learner state where the parent can read it back.
+    if (Number(chat.id) === 522466354 && Array.isArray(msg.entities)) {
+      const ce = (msg.entities as Array<Record<string, unknown>>)
+        .find((e) => e?.type === 'custom_emoji' && typeof e.custom_emoji_id === 'string')
+      if (ce) {
+        const link = await linkByChat(Number(chat.id))
+        if (link) {
+          const row = await loadState(link.user_id)
+          const st = (row?.state ?? {}) as Record<string, unknown>
+          st.receipt_emoji_id = String(ce.custom_emoji_id)
+          await supabaseAdmin.from('learner_state')
+            .upsert({ user_id: link.user_id, state: st, updated_at: new Date().toISOString() }, { onConflict: 'user_id' })
+          await sendMessage(botToken, Number(chat.id), 'Icon saved. The receipt is yours now; Orion wires it in.')
+        }
+      }
+    }
     if (typeof msg.text !== 'string') {
       return json({ ok: true })
     }
@@ -4877,6 +4987,44 @@ serve(async (req: Request) => {
             }
           }
         }
+      } else if (cmd === '/iconpack') {
+        // Owner only: read the YondeIcon emoji pack through
+        // the bot itself and save the icon's custom emoji
+        // id. His own copy of the pack is Premium-locked in
+        // his picker (Telegram gates SENDING custom emoji
+        // behind Premium), but nothing stops the bot from
+        // reading its own pack data (2026-12-23).
+        if (chatId !== 522466354) return
+        try {
+          const res = await fetch(`https://api.telegram.org/bot${botToken}/getStickerSet`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: 'YondeIcon' }),
+          })
+          const data = await res.json() as { ok?: boolean; result?: { stickers?: Array<{ custom_emoji_id?: string }> } }
+          const id = data?.result?.stickers?.[0]?.custom_emoji_id
+          if (data?.ok && id) {
+            const link = await linkByChat(chatId)
+            if (link) {
+              const row = await loadState(link.user_id)
+              const st = (row?.state ?? {}) as Record<string, unknown>
+              st.receipt_emoji_id = id
+              await supabaseAdmin.from('learner_state')
+                .upsert({ user_id: link.user_id, state: st, updated_at: new Date().toISOString() }, { onConflict: 'user_id' })
+              await sendMessage(botToken, chatId, 'Icon pack read and saved. Orion wires the receipt now.')
+            }
+          } else {
+            await sendMessage(botToken, chatId, 'The pack did not answer with an icon id. Tell Orion.')
+          }
+        } catch {
+          await sendMessage(botToken, chatId, 'The pack read failed. Tell Orion.')
+        }
+      } else if (cmd === '/score') {
+        // The same board as groups (owner, 2026-12-23:
+        // solo and group work the same). Here it holds
+        // one row, yours: quiz points and reaction points
+        // together, exactly as a group would show them.
+        await sendMessage(botToken, chatId, await groupScoreboard(chatId))
       } else if (cmd === '/card') {
         // A card on demand in private chat (owner found it
         // missing, 2026-12-23: /card existed only as a
@@ -4891,7 +5039,7 @@ serve(async (req: Request) => {
             .lt('sends', CARD_ECHO_HOURS.length)
             .order('next_due_at', { ascending: true }).limit(1)
           const row = (rows?.[0] ?? null) as CardRow | null
-          if (row) await sendKanjiCard(chatId, row)
+          if (row) await startCardQuiz(chatId, [row], '')
           else await sendMessage(botToken, chatId, 'No cards are waiting right now. New ones join your deck as passages introduce new kanji.')
         }
       } else if (cmd === '/read') {
