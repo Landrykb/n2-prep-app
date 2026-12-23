@@ -4134,17 +4134,27 @@ serve(async (req: Request) => {
         // shows it, but a private chat has no board, so
         // the bot answers with its own robot reaction on
         // the same message: counted, seen, no new message.
-        // The robot is the stand-in signature; the Yonde
-        // icon itself can replace it once a custom emoji
-        // set exists for the bot (see the note in the
-        // report to the owner, 2026-12-23).
+        // The receipt is the Yonde icon (custom emoji,
+        // wired 2026-12-23), the robot its fallback.
         // One receipt everywhere: the systems are the
         // same solo and in a group, so the feedback is.
         if (['❤', '💯', '👍'].includes(emoji)) {
-          await tg(botToken, 'setMessageReaction', {
+          // The receipt wears the Yonde icon itself: the
+          // custom emoji id from the owner's YondeIcon
+          // pack, read by the bot through /iconpack
+          // (2026-12-23). If Telegram refuses the custom
+          // emoji, the robot answers instead, so a counted
+          // reaction is never left unmarked.
+          const receipt = await tg(botToken, 'setMessageReaction', {
             chat_id: chatId, message_id: messageId,
-            reaction: [{ type: 'emoji', emoji: '🤖' }],
-          }).catch(() => null)
+            reaction: [{ type: 'custom_emoji', custom_emoji_id: '5861754666747962727' }],
+          }).catch(() => null) as { ok?: boolean } | null
+          if (!receipt?.ok) {
+            await tg(botToken, 'setMessageReaction', {
+              chat_id: chatId, message_id: messageId,
+              reaction: [{ type: 'emoji', emoji: '🤖' }],
+            }).catch(() => null)
+          }
         }
         try {
           if (emoji in REACTION_SCORE) {
