@@ -684,6 +684,34 @@ serve(async (req: Request) => {
       try {
         const info = await tg(botToken, 'getWebhookInfo', {}) as { result?: { allowed_updates?: string[] } } | null
         const have = info?.result?.allowed_updates ?? []
+        // The command menu heals the same way (owner,
+        // 2026-12-23): /card, /quiz and /score shipped as
+        // commands but never reached the menu, because the
+        // menu is a registration of its own and nobody
+        // re-registered it. If /card is missing from
+        // Telegram's list, register the full list.
+        try {
+          const cmds = await tg(botToken, 'getMyCommands', {}) as { result?: Array<{ command: string }> } | null
+          const names = (cmds?.result ?? []).map((c) => c.command)
+          if (!names.includes('card')) {
+            await tg(botToken, 'setMyCommands', {
+              commands: [
+                { command: 'read', description: 'Send me a passage at my level' },
+                { command: 'card', description: 'Next kanji card: read it, tap the reading' },
+                { command: 'quiz', description: 'Start a group kanji round' },
+                { command: 'score', description: 'The reaction and quiz board' },
+                { command: 'app', description: 'Open Yonde: sessions, checkup, calls' },
+                { command: 'level', description: 'Tell Hori your level (one tap)' },
+                { command: 'listen', description: 'Heard Words: I keep only the words you hear' },
+                { command: 'stop', description: 'Stop listening (Heard Words session)' },
+                { command: 'start', description: 'Link this chat to your Yonde account' },
+                { command: 'unlink', description: 'Disconnect this chat from Yonde' },
+                { command: 'yonde', description: 'Show the group briefing (in a group)' },
+                { command: 'help', description: 'What I can do' },
+              ],
+            })
+          }
+        } catch { /* fail-open: the menu heals on a later cold start */ }
         if (!have.includes('message_reaction') || !have.includes('my_chat_member')) {
           await tg(botToken, 'setWebhook', {
             url: 'https://rcckuxwvqgtyvovwpxaw.supabase.co/functions/v1/reader-bot',
@@ -4137,10 +4165,18 @@ serve(async (req: Request) => {
       }
       return out
     }
+    // Returns the sent message's id: content replies
+    // register themselves as reaction targets, so a
+    // reaction on the reply acts on what it explains
+    // (owner, 2026-12-23, the passage words reply: his
+    // heart on it landed nowhere because the reply was
+    // never a target, the explain-card gap one surface
+    // over).
     const reactionReply = async (chatId: number, messageId: number, text: string) => {
-      await sendMessage(botToken, chatId, text, {
+      const sent = await sendMessage(botToken, chatId, text, {
         reply_parameters: { message_id: messageId },
-      }).catch(() => null)
+      }).catch(() => null) as { ok?: boolean; result?: { message_id?: number } } | null
+      return sent?.ok ? Number(sent.result?.message_id ?? 0) : 0
     }
     // Group reaction points ride group_scores like quiz
     // answers: correct and total move together, so the
@@ -4462,7 +4498,10 @@ serve(async (req: Request) => {
                   esc(String(g.meaning ?? '')),
                   ...(g.example ? [esc(String(g.example))] : []),
                 ]
-                await reactionReply(chatId, messageId, lines.filter(Boolean).join('\n'))
+                const replyId = await reactionReply(chatId, messageId, lines.filter(Boolean).join('\n'))
+                if (replyId) {
+                  await recordReactionTarget(chatId, replyId, 'passage', target.ref, target.owner_user_id)
+                }
               } else {
                 const glossBook = DECK_GLOSS as Record<string, { reading: string; meaning: string }>
                 const readings = kanjiReadings(
@@ -4480,8 +4519,11 @@ serve(async (req: Request) => {
                 if (readings.length) {
                   const lines = readings.slice(0, 6).map((r) =>
                     `${esc(r.word)} （<b>${esc(r.reading)}</b>）${r.meaning ? ` · ${esc(r.meaning)}` : ''}`)
-                  await reactionReply(chatId, messageId,
+                  const replyId = await reactionReply(chatId, messageId,
                     ['The words in this one:', ...lines].join('\n'))
+                  if (replyId) {
+                    await recordReactionTarget(chatId, replyId, 'passage', target.ref, target.owner_user_id)
+                  }
                 } else {
                   await reactionReply(chatId, messageId,
                     'This passage carries no tagged grammar point yet. Its words are in the readings block under the passage.')
