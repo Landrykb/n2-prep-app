@@ -26,7 +26,7 @@ import { loadDiagnosis } from '../lib/profile.js'
 import { loadSessionState, todayStr } from '../lib/session.js'
 import { sceneForPattern } from '../lib/planner.js'
 import { deliverTextFile } from '../lib/fileDeliver.js'
-import { collectLearnerState, loadDeclaredLevel, saveDeclaredLevel, STATE_SYNCED_EVENT } from '../lib/learnerState.js'
+import { collectLearnerState, loadDeclaredLevel, saveDeclaredLevel, saveServeTap, STATE_SYNCED_EVENT } from '../lib/learnerState.js'
 import { resolveLevelBasis } from '../lib/levelBasis.js'
 import FeedbackBox from './FeedbackBox.jsx'
 import { Upload } from 'lucide-react'
@@ -308,6 +308,18 @@ function YourLevelCard({ setActive }) {
   const declaredDisplay = basis.rawBand === 'N7' ? 'N7+ 😂' : basis.rawBand
 
   const pick = (band) => {
+    // One-shot over a checkup (owner, 2026-12-24): the pick
+    // buys ONE read at that level and records nothing
+    // standing; the tested level stays the basis and its
+    // materials return immediately after. Without a
+    // checkup the pick is the standing starting level,
+    // recorded as before.
+    if (diagnosisBand) {
+      saveServeTap(band)
+      setJustPicked(band)
+      setNotSure(false)
+      return
+    }
     setDeclared(saveDeclaredLevel(band))
     setJustPicked(band)
     setNotSure(false)
@@ -315,7 +327,7 @@ function YourLevelCard({ setActive }) {
   const pickNotSure = () => { setNotSure(true); setJustPicked(null) }
 
   const bandButton = (band, label) => {
-    const active = declared?.band === band
+    const active = diagnosisBand ? basis.band === band : declared?.band === band
     return (
       <button
         key={band}
@@ -378,6 +390,11 @@ function YourLevelCard({ setActive }) {
         <p className="text-sm text-[#FF8A75]">{basis.source === 'diagnosis'
           ? t('twin.level.notedDiagnosis', { band: justPicked })
           : t('twin.level.noted', { band: justPicked })}</p>
+      )}
+      {justPicked && basis.source === 'diagnosis' && (
+        <button onClick={() => setActive?.('session')} className="px-4 py-2 rounded-xl bg-[#FF6B57] hover:bg-[#FF7F6E] text-white text-sm font-semibold">
+          {t('reader.goSession')}
+        </button>
       )}
       {notSure && (
         <div className="space-y-2">

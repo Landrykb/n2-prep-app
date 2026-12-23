@@ -69,17 +69,28 @@ export function deckCreditSet(deckLevels, band) {
  * Anything that is not a real band string (or 'N7') is ignored,
  * never guessed at.
  */
-export function resolveBand({ diagnosisBand, declaredBand, declaredAt, stateDeclaredBand, stateDeclaredAt } = {}) {
-  if (BANDS.includes(diagnosisBand)) return { band: diagnosisBand, source: 'diagnosis' }
-  // The two declaration stores, freshest first. Timestamps compare
-  // as instants; a missing/unparseable one counts as the epoch, and
-  // the Telegram row is the incumbent — the app-side declaration
-  // must be STRICTLY fresher to take over.
+export function resolveBand({ diagnosisBand, declaredBand, declaredAt, stateDeclaredBand, stateDeclaredAt, serveTap } = {}) {
   const at = (v) => {
     const t = Date.parse(v ?? '')
     return Number.isFinite(t) ? t : 0
   }
   const usable = (raw) => BANDS.includes(raw) || raw === 'N7'
+  // A serve-scoped tap (owner, 2026-12-23, issue #77):
+  // "Maybe only for the next one. Then it should just
+  // keep the tested level." The /level tap buys the NEXT
+  // passage at the tapped level; the standing basis
+  // resolved below is untouched and resumes right after.
+  // Only the level flow passes this, only for the serve
+  // it triggers.
+  if (usable(serveTap)) {
+    if (serveTap === 'N7') return { band: 'N5', source: 'tap', joke: true }
+    return { band: serveTap, source: 'tap' }
+  }
+  // The standing basis: a checkup outranks every
+  // declaration, always. The declarations race each
+  // other by timestamp for the learners who have no
+  // checkup: freshest of the two stores is the basis.
+  if (BANDS.includes(diagnosisBand)) return { band: diagnosisBand, source: 'diagnosis' }
   let winner = usable(declaredBand) ? declaredBand : null
   if (usable(stateDeclaredBand) && at(stateDeclaredAt) > at(declaredAt)) {
     winner = stateDeclaredBand
@@ -90,7 +101,6 @@ export function resolveBand({ diagnosisBand, declaredBand, declaredAt, stateDecl
   if (winner) return { band: winner, source: 'declared' }
   return { band: null, source: 'none' }
 }
-
 /**
  * Should /read open with the one-tap level ask instead of serving?
  * Only for a LINKED chat (a link row whose chat_id is bound) whose

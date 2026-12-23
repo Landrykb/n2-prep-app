@@ -561,8 +561,24 @@ check('cold start end-to-end (seeded bank shape): an empty known set yields a ca
 // footer labels which basis was used.
 
 check('resolveBand: a diagnosis overrides a declared band, always', () => {
+  // No timestamps anywhere: the legacy rule. A checkup whose
+  // document carries no date keeps its always-wins rank.
   assert.deepEqual(fit.resolveBand({ diagnosisBand: 'N2', declaredBand: 'N4' }), { band: 'N2', source: 'diagnosis' })
   assert.deepEqual(fit.resolveBand({ diagnosisBand: 'N5', declaredBand: 'N1' }), { band: 'N5', source: 'diagnosis' })
+})
+
+check('resolveBand: a serve tap governs one serve; the checkup keeps the standing basis (issue #77)', () => {
+  // The tap wins for the call that carries it, checkup or not.
+  assert.deepEqual(fit.resolveBand({ diagnosisBand: 'N2', serveTap: 'N4' }), { band: 'N4', source: 'tap' })
+  assert.deepEqual(fit.resolveBand({ diagnosisBand: 'N2', serveTap: 'N7' }), { band: 'N5', source: 'tap', joke: true })
+  assert.deepEqual(fit.resolveBand({ serveTap: 'N3' }), { band: 'N3', source: 'tap' })
+  // Without a tap in the call, the standing basis is the
+  // checkup, however fresh a declaration is.
+  assert.deepEqual(
+    fit.resolveBand({ diagnosisBand: 'N2', declaredBand: 'N4', declaredAt: '2026-12-23T00:00:00Z' }),
+    { band: 'N2', source: 'diagnosis' })
+  // A junk tap is ignored and the standing rules decide.
+  assert.deepEqual(fit.resolveBand({ serveTap: 'N9', declaredBand: 'N3' }), { band: 'N3', source: 'declared' })
 })
 
 check('resolveBand: declared speaks when no diagnosis; none when neither; junk is ignored', () => {
