@@ -4152,7 +4152,7 @@ serve(async (req: Request) => {
           if (!receipt?.ok) {
             await tg(botToken, 'setMessageReaction', {
               chat_id: chatId, message_id: messageId,
-              reaction: [{ type: 'emoji', emoji: '🤖' }],
+              reaction: [{ type: 'emoji', emoji: '👀' }],
             }).catch(() => null)
           }
         }
