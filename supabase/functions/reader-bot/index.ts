@@ -4877,6 +4877,23 @@ serve(async (req: Request) => {
             }
           }
         }
+      } else if (cmd === '/card') {
+        // A card on demand in private chat (owner found it
+        // missing, 2026-12-23: /card existed only as a
+        // group command). The next due card goes out, or
+        // the soonest upcoming one when nothing is due;
+        // an empty deck gets one honest line.
+        const cardLink = await linkByChat(chatId)
+        if (cardLink) {
+          const { data: rows } = await supabaseAdmin.from('kanji_cards')
+            .select('user_id, kanji, sends, first_seen_at')
+            .eq('user_id', cardLink.user_id)
+            .lt('sends', CARD_ECHO_HOURS.length)
+            .order('next_due_at', { ascending: true }).limit(1)
+          const row = (rows?.[0] ?? null) as CardRow | null
+          if (row) await sendKanjiCard(chatId, row)
+          else await sendMessage(botToken, chatId, 'No cards are waiting right now. New ones join your deck as passages introduce new kanji.')
+        }
       } else if (cmd === '/read') {
         await handleRead(chatId, { interactive: true })
       } else if (cmd === '/app') {
