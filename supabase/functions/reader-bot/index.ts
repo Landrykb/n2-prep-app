@@ -693,13 +693,14 @@ serve(async (req: Request) => {
         try {
           const cmds = await tg(botToken, 'getMyCommands', {}) as { result?: Array<{ command: string }> } | null
           const names = (cmds?.result ?? []).map((c) => c.command)
-          if (!names.includes('card')) {
+          if (!names.includes('card') || !names.includes('jlpt')) {
             await tg(botToken, 'setMyCommands', {
               commands: [
                 { command: 'read', description: 'Send me a passage at my level' },
                 { command: 'card', description: 'Next kanji card: read it, tap the reading' },
                 { command: 'quiz', description: 'Start a kanji round: one kanji, tap the reading' },
                 { command: 'score', description: 'The reaction and quiz board' },
+                { command: 'jlpt', description: 'Days left to the JLPT' },
                 { command: 'app', description: 'Open Yonde: sessions, checkup, calls' },
                 { command: 'level', description: 'Tell Hori your level (one tap)' },
                 { command: 'listen', description: 'Heard Words: I keep only the words you hear' },
@@ -4613,6 +4614,8 @@ serve(async (req: Request) => {
       '👎 Too hard for now',
       '',
       'React to any card or passage and Yonde acts on it. Link your account in a private chat with the bot and your keeps and scores follow you into the app.',
+      '',
+      '/jlpt shows the countdown to exam day. Once a day the count lands here with the board, and when your app work earns it, the coach will tell this group to try a mock exam, then the full paper.',
     ].join('\n')
     // The designed briefing (owner, 2026-12-23): five
     // cards rendered by briefing-render.py in the
@@ -4771,8 +4774,149 @@ serve(async (req: Request) => {
       }
     }
 
+    // ---------- the group exam coach (issue #75) ----------
+    // The owner put Yonde in a group so everyone prepares
+    // for the JLPT together (2026-12-23). Three jobs, all
+    // reading the same ledger the app writes, so the group
+    // and the app can never disagree: the countdown on
+    // demand (/jlpt), one group update a day at a random
+    // time, and a judge that suggests the next exam step
+    // when a linked member's progress earns it.
+    const JLPT_EXAM_MS = Date.UTC(2027, 6, 4) // Sunday, July 4, 2027
+    const jlptDaysLeft = (): number => {
+      const jst = new Date(Date.now() + 9 * 3600_000)
+      const today = Date.UTC(jst.getUTCFullYear(), jst.getUTCMonth(), jst.getUTCDate())
+      return Math.round((JLPT_EXAM_MS - today) / 86400_000)
+    }
+    const jlptLine = (): string => {
+      const d = jlptDaysLeft()
+      if (d > 1) return `${d} days to the JLPT: Sunday, July 4, 2027.`
+      if (d === 1) return 'Tomorrow is the JLPT: Sunday, July 4, 2027.'
+      if (d === 0) return 'Today is the JLPT. Give it everything.'
+      return 'The JLPT was Sunday, July 4, 2027.'
+    }
+    type CoachStage = { stage: 'mock' | 'full' | 'proof' | null, passages: number, cards: number, level: string | null }
+    const judgeMember = async (link: Record<string, unknown>): Promise<CoachStage> => {
+      const userId = String(link.user_id)
+      const { count: passages } = await supabaseAdmin.from('metrics_events')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', userId).eq('type', 'passage_completed')
+      const { count: cards } = await supabaseAdmin.from('kanji_cards')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', userId).gte('sends', 10)
+      const { count: diagnoses } = await supabaseAdmin.from('metrics_events')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', userId).eq('type', 'diagnosis_completed')
+      const { data: mockRows } = await supabaseAdmin.from('metrics_events')
+        .select('payload').eq('user_id', userId).eq('type', 'mock_completed')
+      const mocks = (mockRows ?? []).map((r) => (r as Record<string, unknown>).payload as Record<string, unknown>)
+      const bandKnown = Boolean(link.declared_band) || (diagnoses ?? 0) > 0
+      const proofRow = mocks.find((m) => m?.passed === true && m?.length === 'full' && m?.sealed === true)
+      if (proofRow) return { stage: 'proof', passages: passages ?? 0, cards: cards ?? 0, level: String(proofRow.level ?? '') || null }
+      const passedMock = mocks.some((m) => m?.passed === true)
+      const hasFull = mocks.some((m) => m?.length === 'full')
+      if (passedMock && !hasFull) return { stage: 'full', passages: passages ?? 0, cards: cards ?? 0, level: null }
+      // The mock bar: a known band, a real reading
+      // floor (the exam is mostly reading), and enough
+      // combined work that the measurement means
+      // something. Combined, because passage completions
+      // undercount real reading and cards carry part of
+      // the load; a single-channel bar misfires.
+      if (mocks.length === 0 && bandKnown && (passages ?? 0) >= 3 && ((passages ?? 0) + (cards ?? 0)) >= 8) {
+        return { stage: 'mock', passages: passages ?? 0, cards: cards ?? 0, level: null }
+      }
+      return { stage: null, passages: passages ?? 0, cards: cards ?? 0, level: null }
+    }
+    const runGroupUpdates = async (): Promise<void> => {
+      const { data: briefed } = await supabaseAdmin.from('group_briefings').select('chat_id')
+      const groupIds = [...new Set((briefed ?? []).map((r) => Number((r as Record<string, unknown>).chat_id)).filter((id) => id < 0))]
+      if (!groupIds.length) return
+      const jst = new Date(Date.now() + 9 * 3600_000)
+      const dateStr = jst.toISOString().slice(0, 10)
+      const minutesNow = jst.getUTCHours() * 60 + jst.getUTCMinutes()
+      for (const chatId of groupIds) {
+        // One update a day at a random-feeling time: the
+        // minute is deterministic per group and day
+        // (09:00 to 21:00 JST), so no schedule state is
+        // needed and every dispatch tick agrees on it.
+        let h = 0
+        const seed = `${chatId}:${dateStr}`
+        for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0
+        if (minutesNow < 540 + (h % 720)) continue
+        const { error: claimErr } = await supabaseAdmin.from('group_updates')
+          .insert({ chat_id: chatId, update_on: dateStr })
+        if (claimErr) continue // today's update already went out
+        const lines: string[] = []
+        const stageClaimsMade: Array<{ telegram_id: number, stage: string }> = []
+        // The judge: members are the telegram ids this
+        // group has seen score or react; only linked
+        // members can be judged, because only their app
+        // progress is visible.
+        const memberIds = new Set<number>()
+        const { data: scoreRows } = await supabaseAdmin.from('group_scores')
+          .select('user_id, display_name, correct, total').eq('chat_id', chatId)
+        const nameById = new Map<number, string>()
+        for (const r of scoreRows ?? []) {
+          const row = r as Record<string, unknown>
+          memberIds.add(Number(row.user_id))
+          if (row.display_name) nameById.set(Number(row.user_id), String(row.display_name))
+        }
+        const { data: reactRows } = await supabaseAdmin.from('reaction_actions')
+          .select('user_id').eq('chat_id', chatId)
+        for (const r of reactRows ?? []) memberIds.add(Number((r as Record<string, unknown>).user_id))
+        for (const tgId of memberIds) {
+          const link = await linkByChat(tgId)
+          if (!link) continue
+          const verdict = await judgeMember(link as Record<string, unknown>)
+          if (!verdict.stage) continue
+          const { error: stageErr } = await supabaseAdmin.from('group_stage_claims')
+            .insert({ chat_id: chatId, telegram_id: tgId, stage: verdict.stage })
+          if (stageErr) continue // already suggested, once is the rule
+          stageClaimsMade.push({ telegram_id: tgId, stage: verdict.stage })
+          const name = nameById.get(tgId) || (link.username ? `@${String(link.username)}` : 'A member')
+          if (verdict.stage === 'mock') {
+            lines.push(`${name}: the work says ready. ${verdict.passages} passages read and ${verdict.cards} cards finished in the app. Time for a first mock exam in Yonde: a short paper, no stakes, it only measures.`)
+          } else if (verdict.stage === 'full') {
+            lines.push(`${name} passed a mock. The next step is the full paper: same app, Mock Exam, full length. That is the real rehearsal.`)
+          } else {
+            lines.push(`${name} passed a full sealed paper${verdict.level ? ` at ${verdict.level}` : ''}. That is proof, and the app profile carries it too.`)
+          }
+        }
+        lines.push(jlptLine())
+        const d = jlptDaysLeft()
+        if ([100, 50, 30, 14, 7, 3, 2, 1].includes(d)) {
+          lines.push('A round number. Mark it with a round: /quiz')
+        } else if ((scoreRows ?? []).length) {
+          const board = [...(scoreRows ?? [])]
+            .map((r) => r as Record<string, unknown>)
+            .sort((a, b) => (Number(b.correct) / Math.max(1, Number(b.total))) - (Number(a.correct) / Math.max(1, Number(a.total))))
+            .slice(0, 3)
+            .map((r, i) => `${i + 1}. ${String(r.display_name ?? 'Learner')} · ${Number(r.correct)}/${Number(r.total)}`)
+          lines.push(`The board:\n${board.join('\n')}`)
+        } else if (h % 2 === 0) {
+          lines.push('One round today keeps the count honest: /quiz starts one, everybody taps.')
+        } else {
+          lines.push('/card starts a round on one kanji. First correct tap takes the point.')
+        }
+        const sent = await sendMessage(botToken, chatId, lines.join('\n\n'))
+        if (!sent) {
+          // The post never landed: release every claim
+          // this run made, so the day and the suggestions
+          // are retried whole on a later tick.
+          await supabaseAdmin.from('group_updates').delete().eq('chat_id', chatId).eq('update_on', dateStr)
+          for (const c of stageClaimsMade) {
+            await supabaseAdmin.from('group_stage_claims').delete()
+              .eq('chat_id', chatId).eq('telegram_id', c.telegram_id).eq('stage', c.stage)
+          }
+        }
+      }
+    }
     const handleDispatch = async () => {
       await janitorVoiceStorage()
+      // The group coach rides the same cron pass
+      // (issue #75): countdown updates and exam
+      // suggestions, fail-open like the voice backstop.
+      try { await runGroupUpdates() } catch (err) { console.error('reader-bot: group updates failed', err) }
       // Voice backstop (amendment #6): any job the worker finished
       // whose completion poke never landed — or whose delivery
       // failed — is retried on the cron's regular pass, before the
@@ -4995,6 +5139,8 @@ serve(async (req: Request) => {
           await startGroupRound(Number(chat.id), from)
         } else if (gCmd === '/score') {
           await sendMessage(botToken, Number(chat.id), await groupScoreboard(Number(chat.id)))
+        } else if (gCmd === '/jlpt') {
+          await sendMessage(botToken, Number(chat.id), `${jlptLine()}\n\nMocks and full papers live in the app under Mock Exam. The coach here reads the same ledger and will say in this group when the work earns the next step.`)
         } else if (gCmd === '/start' || gCmd === '/yonde') {
           // The walk-in door (owner, 2026-12-23): the full
           // briefing, commands and reactions together, for
@@ -5228,6 +5374,16 @@ serve(async (req: Request) => {
         } catch {
           await sendMessage(botToken, chatId, 'The pack read failed. Tell Orion.')
         }
+      } else if (cmd === '/jlpt') {
+        const jlptLink = await linkByChat(chatId)
+        let jlptText = jlptLine()
+        if (jlptLink) {
+          const verdict = await judgeMember(jlptLink as Record<string, unknown>)
+          if (verdict.stage === 'mock') jlptText += '\n\nYour next step: a first mock exam in the app. Your reading and card work says ready.'
+          else if (verdict.stage === 'full') jlptText += '\n\nYour next step: the full paper in the app. You passed a mock; the full length is the real rehearsal.'
+          else if (verdict.stage === 'proof') jlptText += '\n\nYou hold proof: a full sealed paper passed. The app profile carries it too.'
+        }
+        await sendMessage(botToken, chatId, jlptText)
       } else if (cmd === '/yonde') {
         // The briefing answers in private too (owner,
         // 2026-12-23: he asked for it here and a passage

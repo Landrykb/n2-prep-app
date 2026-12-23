@@ -71,6 +71,7 @@ Deno.serve(async (req) => {
       { command: 'card', description: 'Next kanji card: read it, tap the reading' },
       { command: 'quiz', description: 'Start a kanji round: one kanji, tap the reading' },
       { command: 'score', description: 'The reaction and quiz board' },
+      { command: 'jlpt', description: 'Days left to the JLPT' },
       { command: 'app', description: 'Open Yonde: sessions, checkup, calls' },
       { command: 'level', description: 'Tell Hori your level (one tap)' },
       { command: 'listen', description: 'Heard Words: I keep only the words you hear' },
