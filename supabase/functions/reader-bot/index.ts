@@ -670,6 +670,30 @@ serve(async (req: Request) => {
     const update = (dispatchMode || voiceJobId || webChunk || webProbe || webDm) ? null : await req.json().catch(() => null)
     if (!dispatchMode && !voiceJobId && !webChunk && !webProbe && !webDm && !update) return json({ ok: true })
 
+    // Built in from the beginning (owner, 2026-12-23):
+    // reactions must not wait on anyone remembering a
+    // setup command. On the first update of a cold start,
+    // read the webhook back; if Telegram is not yet
+    // delivering message_reaction and my_chat_member,
+    // set the webhook with the full list. Idempotent:
+    // once the list matches, this costs one getWebhookInfo
+    // per cold start and never calls setWebhook again.
+    // /reactions_on stays as a manual override only.
+    if (update && !(globalThis as Record<string, unknown>).__yondeWebhookChecked) {
+      ;(globalThis as Record<string, unknown>).__yondeWebhookChecked = true
+      try {
+        const info = await tg(botToken, 'getWebhookInfo', {}) as { result?: { allowed_updates?: string[] } } | null
+        const have = info?.result?.allowed_updates ?? []
+        if (!have.includes('message_reaction') || !have.includes('my_chat_member')) {
+          await tg(botToken, 'setWebhook', {
+            url: 'https://rcckuxwvqgtyvovwpxaw.supabase.co/functions/v1/reader-bot',
+            secret_token: webhookSecret,
+            allowed_updates: ['message', 'callback_query', 'message_reaction', 'my_chat_member'],
+          })
+        }
+      } catch { /* fail-open: the webhook heals on a later cold start */ }
+    }
+
     const logEvent = async (userId: string, type: string, payload: Record<string, unknown>) => {
       const { error } = await supabaseAdmin.from('metrics_events').insert({ user_id: userId, type, payload })
       if (error) console.error(`reader-bot: metrics insert failed type=${type}`)
@@ -682,6 +706,33 @@ serve(async (req: Request) => {
         .eq('chat_id', chatId)
         .maybeSingle()
       return data
+    }
+
+    // Reactions that teach (issue #53): every message the
+    // bot sends that a reaction can act on is registered
+    // here, kind + ref, so a later message_reaction update
+    // knows what it hit. Fail-open by design: a failed
+    // registration only costs that message its reactions,
+    // never the send itself.
+    const recordReactionTarget = async (
+      chatId: number,
+      messageId: number,
+      kind: 'card' | 'passage' | 'round',
+      ref: string,
+      ownerUserId?: string | null,
+      replace = false,
+    ) => {
+      if (!chatId || !messageId || !ref) return
+      try {
+        const { error } = await supabaseAdmin.from('reaction_targets')
+          .upsert({
+            chat_id: chatId, message_id: messageId, kind, ref,
+            owner_user_id: ownerUserId ?? null,
+          }, { onConflict: 'chat_id,message_id', ignoreDuplicates: !replace })
+        if (error) console.error('reader-bot: reaction target write failed', error.message)
+      } catch (err) {
+        console.error('reader-bot: reaction target write failed', err)
+      }
     }
 
     // The Telegram-side declaration in resolveBand's input shape.
@@ -979,12 +1030,17 @@ serve(async (req: Request) => {
       }
     }
 
-    const sendPassageVoice = async (chatId: number, passage: Record<string, unknown>) => {
+    // Returns the Telegram message id when this call sent
+    // the voice itself (the worker path returns 0; its
+    // delivery registers its own reaction target, issue
+    // #53), so the caller can register the audio message
+    // as a reaction target.
+    const sendPassageVoice = async (chatId: number, passage: Record<string, unknown>): Promise<number> => {
       try {
         const cached = typeof passage.voice_file_id === 'string' ? passage.voice_file_id : ''
         if (cached) {
-          await tg(botToken, 'sendVoice', { chat_id: chatId, voice: cached })
-          return
+          const res = await tg(botToken, 'sendVoice', { chat_id: chatId, voice: cached }) as { result?: { message_id?: number } } | null
+          return Number(res?.result?.message_id ?? 0)
         }
         // Worker first (integration audit): direct Edge synthesis
         // from this function's egress is a known dead route — it
@@ -992,7 +1048,7 @@ serve(async (req: Request) => {
         // through to the worker anyway. Enqueue first; the direct
         // attempt below survives only as the last resort when no
         // job could be queued.
-        if (await enqueueVoiceJob(chatId, passage)) return
+        if (await enqueueVoiceJob(chatId, passage)) return 0
         const bytes = await synthesizeSpeechOgg(spokenPassageText(passage))
         if (bytes) {
           const form = new FormData()
@@ -1011,7 +1067,7 @@ serve(async (req: Request) => {
               .update({ voice_file_id: fileId })
               .eq('id', String(passage.id))
             if (error) console.error('reader-bot: voice_file_id cache write failed')
-            return
+            return Number(body?.result?.message_id ?? 0)
           }
           console.error(`reader-bot: sendVoice upload failed status=${res.status}`)
         }
@@ -1019,8 +1075,10 @@ serve(async (req: Request) => {
         // enqueue above failed) — one last enqueue try, then voice
         // simply waits for the next send of this passage.
         await enqueueVoiceJob(chatId, passage)
+        return 0
       } catch (err) {
         console.error('reader-bot: passage voice send failed', err)
+        return 0
       }
     }
 
@@ -1602,12 +1660,19 @@ serve(async (req: Request) => {
         await sendMessage(botToken, chatId, bt(lang, 'morning.greeting'))
       }
       await clearWorking()
-      await sendMessage(botToken, chatId, lines.join('\n'), extra)
+      const passageMsg = await sendMessage(botToken, chatId, lines.join('\n'), extra) as { result?: { message_id?: number } } | null
+      // Reactions that teach (issue #53): the passage text
+      // and its audio are reaction targets.
+      await recordReactionTarget(chatId, Number(passageMsg?.result?.message_id ?? 0),
+        'passage', String(passage.id), link.user_id)
       // Voice out: the passage as a voice note, AFTER the text —
       // hearing it is also the model for the learner's own read-
       // aloud proof (voice-in). Never blocks, never errors the
       // send: sendPassageVoice swallows its own failures.
-      await sendPassageVoice(chatId, passage)
+      const voiceMsgId = await sendPassageVoice(chatId, passage)
+      if (voiceMsgId) {
+        await recordReactionTarget(chatId, voiceMsgId, 'passage', String(passage.id), link.user_id)
+      }
       // Event names (Doc 16 §8): passage_sent is the R0 send event;
       // reading_opened belongs to the R1 Mini App and is NOT logged here.
       await logEvent(link.user_id, 'passage_sent', {
@@ -3081,6 +3146,13 @@ serve(async (req: Request) => {
             .update({ voice_file_id: fileId })
             .eq('id', job.passage_id)
           if (cacheError) console.error('reader-bot: voice job file_id cache write failed')
+          // Reactions that teach (issue #53): worker-sent
+          // audio is a reaction target too.
+          const voiceMsgId = Number(body?.result?.message_id ?? 0)
+          if (voiceMsgId) {
+            const owner = await linkByChat(chatId)
+            await recordReactionTarget(chatId, voiceMsgId, 'passage', job.passage_id, owner?.user_id ?? null)
+          }
         }
         const { error: sentError } = await supabaseAdmin
           .from('voice_jobs')
@@ -3298,6 +3370,9 @@ serve(async (req: Request) => {
       }).catch(() => null) as { ok?: boolean; result?: { message_id?: number } } | null
       if (!res?.ok) return { status: 'failed', messageId: 0, options: [] }
       const messageId = Number(res.result?.message_id ?? 0)
+      // Reactions that teach (issue #53): the question face
+      // is a reaction target for its owner.
+      await recordReactionTarget(chatId, messageId, 'card', row.kanji, row.user_id)
       const sends = row.sends + 1
       const firstSeen = new Date(row.first_seen_at).getTime()
       // Desync jitter (owner fix, 2026-12-07): the schedule
@@ -3386,7 +3461,7 @@ serve(async (req: Request) => {
           ? `✓ ${kanji} ${primary}`
           : `${kanji} reads ${primary}. It comes back in a few hours.`
       if (url && quiz.messageId) {
-        await tg(botToken, 'editMessageMedia', {
+        const editRes = await tg(botToken, 'editMessageMedia', {
           chat_id: chatId,
           message_id: quiz.messageId,
           media: {
@@ -3395,7 +3470,12 @@ serve(async (req: Request) => {
             caption: `${verdict} · ${row?.sends ?? ''}/${CARD_ECHO_HOURS.length}`,
           },
           reply_markup: { inline_keyboard: [] },
-        }).catch(() => null)
+        }).catch(() => null) as { ok?: boolean } | null
+        // The answer face is a reaction target in its own
+        // right (issue #53): same message, new content.
+        if (editRes?.ok) {
+          await recordReactionTarget(chatId, quiz.messageId, 'card', kanji, userId)
+        }
       }
       if (!graded.correct && readings && row) {
         await supabaseAdmin.from('kanji_cards')
@@ -3599,7 +3679,7 @@ serve(async (req: Request) => {
         }
         const url = await cardSignedUrl(kanji, 'answer')
         if (!url || !row) return
-        await tg(botToken, 'editMessageMedia', {
+        const showRes = await tg(botToken, 'editMessageMedia', {
           chat_id: chatId,
           message_id: messageId,
           media: {
@@ -3608,7 +3688,10 @@ serve(async (req: Request) => {
             caption: `${kanji} · ${row.sends}/${CARD_ECHO_HOURS.length}`,
           },
           reply_markup: { inline_keyboard: [] },
-        }).catch(() => null)
+        }).catch(() => null) as { ok?: boolean } | null
+        if (showRes?.ok) {
+          await recordReactionTarget(chatId, messageId, 'card', kanji, link.user_id)
+        }
         return
       }
       if (data.startsWith('cardgot:')) {
@@ -3656,14 +3739,16 @@ serve(async (req: Request) => {
       return lines.join('\n')
     }
 
-    const startGroupRound = async (chatId: number, starter: Record<string, unknown>) => {
+    const startGroupRound = async (chatId: number, starter: Record<string, unknown>, forcedKanji = '') => {
       // Kanji choice: the starter's next due family card when
       // linked, else a rotating sound-family kanji, so the
-      // hint and the trap both teach.
+      // hint and the trap both teach. A forced kanji (the
+      // fire reaction asking for more of a family, issue
+      // #53) wins when it can build a round.
       const starterId = Number(starter.id)
       const { data: starterLink } = await supabaseAdmin.from('telegram_links')
         .select('user_id').eq('chat_id', starterId).maybeSingle()
-      let kanji = ''
+      let kanji = forcedKanji
       if (starterLink?.user_id) {
         const { data: due } = await supabaseAdmin.from('kanji_cards')
           .select('kanji').eq('user_id', starterLink.user_id)
@@ -3725,6 +3810,9 @@ serve(async (req: Request) => {
       if (messageId) {
         await supabaseAdmin.from('group_quiz_rounds')
           .update({ message_id: messageId }).eq('id', round.id)
+        // Reactions that teach (issue #53): the round
+        // question is a reaction target.
+        await recordReactionTarget(chatId, messageId, 'round', String(round.id), null)
       }
     }
 
@@ -3755,11 +3843,17 @@ serve(async (req: Request) => {
         const verdict = `${round.kanji} reads ${primary}. ${right} of ${names.length} got it.`
         const url = await cardSignedUrl(round.kanji, 'answer')
         if (url && messageId) {
-          await tg(botToken, 'editMessageMedia', {
+          const revealRes = await tg(botToken, 'editMessageMedia', {
             chat_id: chatId, message_id: messageId,
             media: { type: 'photo', media: url, caption: verdict },
             reply_markup: { inline_keyboard: [] },
-          }).catch(() => null)
+          }).catch(() => null) as { ok?: boolean } | null
+          // The revealed answer face becomes a card target
+          // (issue #53), replacing the round target on the
+          // same message.
+          if (revealRes?.ok) {
+            await recordReactionTarget(chatId, messageId, 'card', round.kanji, null, true)
+          }
         } else if (messageId) {
           await tg(botToken, 'editMessageText', {
             chat_id: chatId, message_id: messageId, text: verdict,
@@ -3813,6 +3907,483 @@ serve(async (req: Request) => {
           action: correct ? 'group-correct' : 'group-wrong',
         })
       }
+    }
+
+    // ---------- reactions that teach (issue #53) ----------
+    // A reaction on a bot message is a learning action.
+    // Six emoji, one job each: thumbs up got it, 100 fully
+    // got it, thinking face explain, heart keep it, fire
+    // more like this, thumbs down too hard. One action per
+    // person per message per emoji, claimed in
+    // reaction_actions before anything runs. Score emoji
+    // never reply; removing one silently reverses only
+    // its score. Everything here is fail-open: a reaction
+    // error is logged and swallowed, never a failed
+    // webhook. Privacy: the tables store telegram ids and
+    // content refs (which card, which passage) only,
+    // never the text of anything a member wrote. The set
+    // is Telegram's standard reaction set, no custom
+    // emoji, so it works in every group as it ships.
+    const REACTION_SCORE: Record<string, number> = { '👍': 1, '💯': 2 }
+    const REACTION_KNOWN = ['👍', '💯', '🤔', '❤', '🔥', '👎']
+    const reactionKey = (e: string) => e.replace(/\uFE0F/g, '')
+    const emojiSetOf = (list: unknown): Set<string> => {
+      const out = new Set<string>()
+      if (Array.isArray(list)) {
+        for (const r of list as Array<Record<string, unknown>>) {
+          if (r?.type === 'emoji' && typeof r.emoji === 'string') out.add(reactionKey(r.emoji))
+        }
+      }
+      return out
+    }
+    const reactionReply = async (chatId: number, messageId: number, text: string) => {
+      await sendMessage(botToken, chatId, text, {
+        reply_parameters: { message_id: messageId },
+      }).catch(() => null)
+    }
+    // Group reaction points ride group_scores like quiz
+    // answers: correct and total move together, so the
+    // board's fraction and percent stay honest, and a
+    // reversal subtracts the same pair.
+    const addGroupReactionScore = async (
+      chatId: number, telegramId: number, name: string, delta: number,
+    ) => {
+      const { data: score } = await supabaseAdmin.from('group_scores')
+        .select('correct, total').eq('chat_id', chatId).eq('telegram_id', telegramId).maybeSingle()
+      await supabaseAdmin.from('group_scores').upsert({
+        chat_id: chatId, telegram_id: telegramId, display_name: name,
+        correct: Math.max(0, (score?.correct ?? 0) + delta),
+        total: Math.max(0, (score?.total ?? 0) + delta),
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'chat_id,telegram_id' })
+    }
+    const cardRowFor = async (userId: string, kanji: string) => {
+      const { data } = await supabaseAdmin.from('kanji_cards')
+        .select('user_id, kanji, sends, first_seen_at')
+        .eq('user_id', userId).eq('kanji', kanji).maybeSingle()
+      return (data ?? null) as CardRow | null
+    }
+    // The explain reply for a card: the answer face itself,
+    // captioned with what the bot actually knows in this
+    // process: the readings, the sound family, and one
+    // common word with its reading and meaning from the
+    // deck gloss. (The card image carries the meaning and
+    // the memory hook; the bot has no text copy of either.)
+    const explainCardReaction = async (chatId: number, messageId: number, kanji: string) => {
+      const readings = await readingsFor(kanji)
+      const [on, kun] = readings ?? ['', '']
+      const primary = kataToHira(String(on || '').split('・')[0].trim())
+        || String(kun || '').split('・')[0].replace(/[()]/g, '').trim()
+      const lines: string[] = []
+      if (primary) lines.push(`${kanji} reads ${primary}.`)
+      const readingBits: string[] = []
+      if (on) readingBits.push(`ON ${on}`)
+      if (kun) readingBits.push(`KUN ${kun}`)
+      if (readingBits.length) lines.push(readingBits.join(' · '))
+      const key = await soundKeyFor(kanji)
+      if (key) lines.push(`Sound family: ${key.part} reads ${key.reading}. Family: ${key.members}`)
+      const glossBook = DECK_GLOSS as Record<string, { reading: string; meaning: string }>
+      for (const [word, g] of Object.entries(glossBook)) {
+        if (word.length >= 2 && word.includes(kanji)) {
+          lines.push(`In a word: ${word} (${g.reading}): ${g.meaning}`)
+          break
+        }
+      }
+      const url = await cardSignedUrl(kanji, 'answer')
+      if (url) {
+        await tg(botToken, 'sendPhoto', {
+          chat_id: chatId, photo: url, caption: lines.join('\n'),
+          reply_parameters: { message_id: messageId },
+        }).catch(() => null)
+      } else if (lines.length) {
+        await reactionReply(chatId, messageId, lines.join('\n'))
+      }
+    }
+    const reactionPassageKanji = async (passage: Record<string, unknown>): Promise<string[]> => {
+      const fromCandidates: string[] = []
+      const cands = Array.isArray(passage.new_word_candidates) ? passage.new_word_candidates : []
+      for (const c of cands as Array<Record<string, unknown>>) {
+        const w = String(c?.word ?? c?.h ?? '')
+        for (const ch of w) {
+          if (/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(ch)) fromCandidates.push(ch)
+        }
+      }
+      let pool = fromCandidates
+      if (!pool.length) {
+        pool = [...String(passage.text ?? '')]
+          .filter((ch) => /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(ch))
+      }
+      return [...new Set(pool)].filter((k) => !BASIC_KANJI.has(k)).slice(0, 4)
+    }
+
+    const handleReaction = async (mr: Record<string, unknown>) => {
+      const chat = (mr.chat ?? {}) as Record<string, unknown>
+      const chatId = Number(chat.id ?? 0)
+      const chatType = String(chat.type ?? '')
+      const isGroup = chatType === 'group' || chatType === 'supergroup'
+      const messageId = Number(mr.message_id ?? 0)
+      const user = (mr.user ?? {}) as Record<string, unknown>
+      const telegramId = Number(user.id ?? 0)
+      if (!chatId || !messageId || !telegramId) return
+      const name = String(user.first_name ?? user.username ?? 'Learner')
+      const added = emojiSetOf(mr.new_reaction)
+      const removed = emojiSetOf(mr.old_reaction)
+      for (const e of added) if (removed.has(e)) removed.delete(e)
+      for (const e of [...removed]) if (added.has(e)) added.delete(e)
+      const scoreRemoved = [...removed].filter((e) => e in REACTION_SCORE)
+      const actAdded = [...added].filter((e) => REACTION_KNOWN.includes(e))
+      if (!scoreRemoved.length && !actAdded.length) return
+      const { data: target } = await supabaseAdmin.from('reaction_targets')
+        .select('kind, ref, owner_user_id')
+        .eq('chat_id', chatId).eq('message_id', messageId).maybeSingle()
+      if (!target) return
+
+      // Removals: reverse only the score, silently.
+      for (const emoji of scoreRemoved) {
+        const { data: action } = await supabaseAdmin.from('reaction_actions')
+          .select('applied').eq('chat_id', chatId).eq('message_id', messageId)
+          .eq('user_id', telegramId).eq('emoji', emoji).maybeSingle()
+        if (!action?.applied) continue
+        await supabaseAdmin.from('reaction_actions')
+          .update({ applied: false }).eq('chat_id', chatId).eq('message_id', messageId)
+          .eq('user_id', telegramId).eq('emoji', emoji)
+        if (isGroup) {
+          await addGroupReactionScore(chatId, telegramId, name, -REACTION_SCORE[emoji])
+        }
+      }
+      if (!actAdded.length) return
+
+      const { data: reactorLink } = await supabaseAdmin.from('telegram_links')
+        .select('user_id, chat_id, username, declared_band, declared_at, fit_step, last_good_step, comfy_streak')
+        .eq('chat_id', telegramId).maybeSingle()
+      const reactorId: string | null = reactorLink?.user_id ?? null
+
+      for (const emoji of actAdded) {
+        // Claim first: the unique row is the once-only
+        // guarantee. A conflict means this person already
+        // acted with this emoji on this message.
+        const { error: claimError } = await supabaseAdmin.from('reaction_actions')
+          .insert({ chat_id: chatId, message_id: messageId, user_id: telegramId, emoji, applied: true })
+        if (claimError) continue
+        try {
+          if (emoji in REACTION_SCORE) {
+            if (isGroup) {
+              await addGroupReactionScore(chatId, telegramId, name, REACTION_SCORE[emoji])
+            } else if (reactorId && target.kind === 'card') {
+              const row = await cardRowFor(reactorId, target.ref)
+              if (emoji === '👍') {
+                if (row) {
+                  await logEvent(reactorId, 'kanji_card_sent', {
+                    kanji: target.ref, action: 'reaction-got', send: row.sends,
+                  })
+                }
+              } else {
+                // Fully got it on a card counts like a
+                // correct answer: a pending quiz resolves
+                // through the grading path itself; on an
+                // answer face the send already advanced
+                // the step, so the claim is logged.
+                const quiz = await loadCardQuiz(reactorId)
+                const readings = await readingsFor(target.ref)
+                if (quiz && quiz.current === target.ref && quiz.messageId === messageId && readings) {
+                  await resolveCardQuestion(chatId, reactorId, quiz, String(readings[0]).split('・')[0])
+                } else if (row) {
+                  await logEvent(reactorId, 'kanji_card_sent', {
+                    kanji: target.ref, action: 'reaction-mastered', send: row.sends,
+                  })
+                }
+              }
+            } else if (reactorId && target.kind === 'passage') {
+              await logEvent(reactorId, 'passage_completed', {
+                passageId: target.ref, via: 'reaction', emoji,
+              })
+            }
+            continue
+          }
+
+          if (target.kind === 'card' || target.kind === 'round') {
+            let kanji = target.ref
+            if (target.kind === 'round') {
+              const { data: round } = await supabaseAdmin.from('group_quiz_rounds')
+                .select('kanji').eq('id', target.ref).maybeSingle()
+              if (!round) continue
+              kanji = String(round.kanji)
+            }
+            if (emoji === '🤔') {
+              await explainCardReaction(chatId, messageId, kanji)
+            } else if (emoji === '❤') {
+              if (reactorId) {
+                await registerKanjiCards(reactorId, [kanji])
+                await reactionReply(chatId, messageId,
+                  `Kept. ${kanji} joins your own cards and will come back to you.`)
+              } else {
+                await reactionReply(chatId, messageId,
+                  'Link your account in a private chat with me and keeps like this follow you into the app.')
+              }
+            } else if (emoji === '🔥') {
+              const key = await soundKeyFor(kanji)
+              const member = key ? [...key.members].find((k) => k !== kanji) : undefined
+              if (isGroup) {
+                if (member) await startGroupRound(chatId, user, member)
+              } else if (reactorId) {
+                if (member) {
+                  await registerKanjiCards(reactorId, [member])
+                  const memberRow = await cardRowFor(reactorId, member)
+                  if (memberRow) await sendKanjiCard(chatId, memberRow)
+                } else {
+                  const { data: due } = await supabaseAdmin.from('kanji_cards')
+                    .select('user_id, kanji, sends, first_seen_at')
+                    .eq('user_id', reactorId).neq('kanji', kanji)
+                    .lt('sends', CARD_ECHO_HOURS.length)
+                    .order('next_due_at', { ascending: true }).limit(1)
+                  const dueRow = (due?.[0] ?? null) as CardRow | null
+                  if (dueRow) await sendKanjiCard(chatId, dueRow)
+                }
+              }
+            } else if (emoji === '👎') {
+              if (reactorId) {
+                const row = await cardRowFor(reactorId, kanji)
+                if (row) {
+                  await supabaseAdmin.from('kanji_cards')
+                    .update({
+                      sends: Math.max(0, row.sends - 1),
+                      next_due_at: new Date(Date.now() + 3 * 3600_000).toISOString(),
+                    })
+                    .eq('user_id', reactorId).eq('kanji', kanji)
+                  await logEvent(reactorId, 'kanji_card_sent', {
+                    kanji, action: 'reaction-forgot', send: row.sends,
+                  })
+                  await reactionReply(chatId, messageId,
+                    'Noted. It comes back sooner, so it can land.')
+                }
+              }
+            }
+            continue
+          }
+
+          if (target.kind === 'passage') {
+            const { data: passage } = await supabaseAdmin.from('reading_passages')
+              .select('id, band, topic, text, tokens, new_word_candidates, grammar')
+              .eq('id', target.ref).maybeSingle()
+            if (!passage) continue
+            const prow = passage as Record<string, unknown>
+            if (emoji === '🤔') {
+              const g = prow.grammar as { pattern?: string; level?: string; meaning?: string; example?: string } | null
+              if (g?.pattern) {
+                const lines = [
+                  `<b>Grammar · ${esc(String(g.level ?? ''))} ${esc(String(g.pattern))}</b>`,
+                  esc(String(g.meaning ?? '')),
+                  ...(g.example ? [esc(String(g.example))] : []),
+                ]
+                await reactionReply(chatId, messageId, lines.filter(Boolean).join('\n'))
+              } else {
+                const glossBook = DECK_GLOSS as Record<string, { reading: string; meaning: string }>
+                const readings = kanjiReadings(
+                  Array.isArray(prow.tokens) ? prow.tokens : [],
+                  (h: string) => glossBook[h]?.reading,
+                  (h: string) => glossBook[h]?.meaning,
+                  (w: string) => {
+                    const d = glossBook[w]
+                    if (d) return d
+                    const s = (JMDICT_COMPOUNDS as Record<string, [string, string]>)[w]
+                    return s ? { reading: s[0], meaning: s[1] } : null
+                  },
+                  (w: string) => (JMDICT_READINGS_ALT as Record<string, string[]>)[w],
+                )
+                if (readings.length) {
+                  const lines = readings.slice(0, 6).map((r) =>
+                    `${esc(r.word)} （<b>${esc(r.reading)}</b>）${r.meaning ? ` · ${esc(r.meaning)}` : ''}`)
+                  await reactionReply(chatId, messageId,
+                    ['The words in this one:', ...lines].join('\n'))
+                } else {
+                  await reactionReply(chatId, messageId,
+                    'This passage carries no tagged grammar point yet. Its words are in the readings block under the passage.')
+                }
+              }
+            } else if (emoji === '❤') {
+              if (reactorId) {
+                const keep = await reactionPassageKanji(prow)
+                if (keep.length) await registerKanjiCards(reactorId, keep)
+                await reactionReply(chatId, messageId, keep.length
+                  ? `Kept. These join your own cards: ${keep.join(' · ')}`
+                  : 'Kept. Nothing new in this one for your cards.')
+              } else {
+                await reactionReply(chatId, messageId,
+                  'Link your account in a private chat with me and keeps like this follow you into the app.')
+              }
+            } else if (emoji === '🔥') {
+              const keep = await reactionPassageKanji(prow)
+              const first = keep[0]
+              if (first && reactorId) {
+                await registerKanjiCards(reactorId, [first])
+                const row = await cardRowFor(reactorId, first)
+                if (row) await sendKanjiCard(chatId, row)
+              } else if (first && isGroup) {
+                await startGroupRound(chatId, user, first)
+              }
+            } else if (emoji === '👎') {
+              if (!isGroup && reactorId && reactorLink) {
+                // The overshoot protocol in one reaction:
+                // the fit steps back to the last good step,
+                // then an easier passage is served here.
+                const paceRow = await loadState(reactorId)
+                const paceState = (paceRow?.state ?? {}) as Record<string, unknown>
+                const { pace } = knownFor(paceState, declaredOf(reactorLink))
+                const comfyTarget = pace === 'foundations' ? FOUNDATIONS_COMFY_TARGET : undefined
+                const after = applyFeedback(
+                  {
+                    fit_step: reactorLink.fit_step ?? 0,
+                    last_good_step: reactorLink.last_good_step ?? 0,
+                    comfy_streak: reactorLink.comfy_streak ?? 0,
+                  },
+                  'hard',
+                  comfyTarget,
+                )
+                await supabaseAdmin.from('telegram_links')
+                  .update({
+                    fit_step: after.fit_step,
+                    last_good_step: after.last_good_step,
+                    comfy_streak: after.comfy_streak,
+                  })
+                  .eq('user_id', reactorId)
+                await logEvent(reactorId, 'reading_feedback', {
+                  kind: 'hard', passageId: target.ref, via: 'reaction',
+                })
+                const lang = await langForUser(reactorId)
+                await reactionReply(chatId, messageId,
+                  'Noted. The fit steps back, and the next one comes at the level that last felt right.')
+                await handleRead(chatId, { lang })
+              } else if (isGroup && reactorId) {
+                await logEvent(reactorId, 'reading_feedback', {
+                  kind: 'hard', passageId: target.ref, via: 'reaction-group',
+                })
+                await reactionReply(chatId, messageId,
+                  'Noted. An easier one is coming to you in your private chat with me.')
+                const lang = await langForUser(reactorId)
+                await handleRead(telegramId, { lang })
+              }
+            }
+          }
+        } catch (err) {
+          console.error('reader-bot: reaction action failed', err)
+        }
+      }
+    }
+
+    // ---------- group briefing (owner, 2026-12-23) ----------
+    // When Yonde joins a group, one briefing lands so
+    // anyone walking in can use it at once: the commands
+    // and the reaction language. It posts once per group
+    // (claimed in group_briefings) when the bot is added,
+    // and again whenever someone asks with /start or
+    // /yonde in the group. Pinning is attempted and
+    // forgiven: it needs admin rights the bot may not
+    // have, and the briefing must land either way.
+    const GROUP_BRIEFING = [
+      'Yonde lives here now. Summon your Japanese, together.',
+      '',
+      'Post a kanji card with /card, or start a group round with /quiz. Anyone can answer by tapping a reading. /score shows the board.',
+      '',
+      'Reactions are answers too:',
+      '👍 Got it (+1)',
+      '💯 Fully got it (+2)',
+      '🤔 Explain this one',
+      '❤️ Keep it in my own cards',
+      '🔥 More like this',
+      '👎 Too hard for now',
+      '',
+      'React to any card or passage and Yonde acts on it. Link your account in a private chat with the bot and your keeps and scores follow you into the app.',
+    ].join('\n')
+    // The designed briefing (owner, 2026-12-23): five
+    // cards rendered by briefing-render.py in the
+    // kanji-card visual language. Delivery is ONE
+    // sendMediaGroup album call, never five sends: a
+    // group briefing must stay far inside Telegram's
+    // per-group send limits, and an album arrives as a
+    // single tidy object. The full text rides the hero
+    // card's caption, so the briefing still reads for
+    // anyone who cannot load images, and the plain text
+    // remains the fallback when no card is available.
+    // The five cards are served from the site itself
+    // (public/briefing/, shipped with the app), the same
+    // pattern as the card-readings fetch: no storage
+    // upload step, and the files version with the repo.
+    const briefingCardUrls = async (): Promise<string[]> => {
+      const urls: string[] = []
+      for (let i = 1; i <= 5; i++) {
+        urls.push(`https://yonde.bleepx.dev/briefing/briefing-${i}.png`)
+      }
+      return urls
+    }
+    const deliverBriefing = async (chatId: number): Promise<number> => {
+      const urls = await briefingCardUrls()
+      if (urls.length === 5) {
+        const album = await tg(botToken, 'sendMediaGroup', {
+          chat_id: chatId,
+          media: urls.map((u, i) => ({
+            type: 'photo', media: u,
+            ...(i === 0 ? { caption: GROUP_BRIEFING } : {}),
+          })),
+        }).catch(() => null) as { ok?: boolean; result?: Array<{ message_id?: number }> } | null
+        const firstId = Number(album?.result?.[0]?.message_id ?? 0)
+        if (album?.ok && firstId) return firstId
+        // Album refused: fall through to one-by-one.
+      }
+      if (urls.length) {
+        let firstId = 0
+        for (const [i, u] of urls.entries()) {
+          const res = await tg(botToken, 'sendPhoto', {
+            chat_id: chatId, photo: u,
+            ...(i === 0 ? { caption: GROUP_BRIEFING } : {}),
+          }).catch(() => null) as { ok?: boolean; result?: { message_id?: number } } | null
+          if (res?.ok && !firstId) firstId = Number(res.result?.message_id ?? 0)
+        }
+        if (firstId) return firstId
+      }
+      const res = await sendMessage(botToken, chatId, GROUP_BRIEFING) as { result?: { message_id?: number } } | null
+      return Number(res?.result?.message_id ?? 0)
+    }
+    const sendGroupBriefing = async (chatId: number, force = false): Promise<boolean> => {
+      if (!force) {
+        const { error } = await supabaseAdmin.from('group_briefings')
+          .insert({ chat_id: chatId })
+        if (error) return false // already briefed, or the claim raced
+      }
+      const briefId = await deliverBriefing(chatId)
+      if (!briefId) {
+        if (!force) {
+          await supabaseAdmin.from('group_briefings').delete().eq('chat_id', chatId)
+        }
+        return false
+      }
+      if (force) {
+        await supabaseAdmin.from('group_briefings')
+          .upsert({ chat_id: chatId }, { onConflict: 'chat_id', ignoreDuplicates: true })
+      }
+      // Pinning is the one admin-flavoured ask in this
+      // feature, and it is optional by design: without
+      // admin rights the pin simply fails, silently, and
+      // the briefing still stands.
+      await tg(botToken, 'pinChatMessage', {
+        chat_id: chatId, message_id: briefId, disable_notification: true,
+      }).catch(() => null)
+      return true
+    }
+    let cachedBotId: number | null = null
+    const handleMyChatMember = async (mcm: Record<string, unknown>) => {
+      const chat = (mcm.chat ?? {}) as Record<string, unknown>
+      if (chat.type !== 'group' && chat.type !== 'supergroup') return
+      const next = (mcm.new_chat_member ?? {}) as Record<string, unknown>
+      const prev = (mcm.old_chat_member ?? {}) as Record<string, unknown>
+      if (next.status !== 'member' && next.status !== 'administrator') return
+      if (prev.status === 'member' || prev.status === 'administrator') return
+      if (!cachedBotId) {
+        const me = await tg(botToken, 'getMe', {}) as { result?: { id?: number } } | null
+        cachedBotId = Number(me?.result?.id ?? 0) || null
+      }
+      const joinedUser = (next.user ?? {}) as Record<string, unknown>
+      if (!cachedBotId || Number(joinedUser.id ?? 0) !== cachedBotId) return
+      await sendGroupBriefing(Number(chat.id))
     }
 
     // ---------- morning dispatch (R1) ----------
@@ -4051,6 +4622,19 @@ serve(async (req: Request) => {
     }
 
     // ---------- update routing ----------
+    // The bot joining a group posts its one briefing
+    // (issue #53 follow-up, owner 2026-12-23).
+    if (update.my_chat_member) {
+      try { await handleMyChatMember(update.my_chat_member as Record<string, unknown>) }
+      catch (err) { console.error('reader-bot: chat member handling failed', err) }
+      return json({ ok: true })
+    }
+    // Reactions that teach (issue #53).
+    if (update.message_reaction) {
+      try { await handleReaction(update.message_reaction as Record<string, unknown>) }
+      catch (err) { console.error('reader-bot: reaction handling failed', err) }
+      return json({ ok: true })
+    }
     if (update.callback_query) {
       const cb = update.callback_query as Record<string, unknown>
       if (String(cb.data ?? '').startsWith('mine:')) {
@@ -4091,7 +4675,13 @@ serve(async (req: Request) => {
           await startGroupRound(Number(chat.id), from)
         } else if (gCmd === '/score') {
           await sendMessage(botToken, Number(chat.id), await groupScoreboard(Number(chat.id)))
-        } else if (gCmd === '/start' || gCmd === '/help') {
+        } else if (gCmd === '/start' || gCmd === '/yonde') {
+          // The walk-in door (owner, 2026-12-23): the full
+          // briefing, commands and reactions together, for
+          // groups the bot joined before briefings existed
+          // and for anyone who asks again.
+          await sendGroupBriefing(Number(chat.id), true)
+        } else if (gCmd === '/help') {
           await sendMessage(botToken, Number(chat.id),
             'Yonde group quiz. Send /card and everybody taps a reading. /score shows the scoreboard. Link your account in a private chat with me and group answers also move your personal deck.')
         }
@@ -4149,7 +4739,23 @@ serve(async (req: Request) => {
     }
 
     try {
-      if (cmd === '/start') {
+      if (cmd === '/reactions_on') {
+        // Owner only (issue #53): extend the webhook's
+        // allowed_updates so Telegram delivers reactions
+        // and group join events at all. This is the one
+        // place setWebhook is ever called from this
+        // function, and only from the owner's own chat.
+        if (chatId === 522466354) {
+          const res = await tg(botToken, 'setWebhook', {
+            url: 'https://rcckuxwvqgtyvovwpxaw.supabase.co/functions/v1/reader-bot',
+            secret_token: webhookSecret,
+            allowed_updates: ['message', 'callback_query', 'message_reaction', 'my_chat_member'],
+          }) as { ok?: boolean } | null
+          await sendMessage(botToken, chatId, res?.ok
+            ? 'Reactions are on. The webhook now listens for reactions and group joins.'
+            : 'The webhook update did not go through. Nothing changed.')
+        }
+      } else if (cmd === '/start') {
         const code = (rest[0] ?? '').trim()
         if (code === 'listen') {
           // The app's Heard Words door (Doc 22, 2026-11-09): the

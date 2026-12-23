@@ -18,3 +18,18 @@ if (existsSync(srcDir)) {
     writeFileSync(join(outDir, name.replace(/\.b64$/, '.png')), Buffer.from(b64, 'base64'))
   }
 }
+
+// Briefing cards (issue #53) ride the same route: base64
+// in briefing-art-b64/, decoded to public/briefing/ so the
+// site serves /briefing/briefing-<n>.png for the bot's
+// group briefing album.
+const briefingSrc = join(root, 'briefing-art-b64')
+const briefingOut = join(root, 'public', 'briefing')
+if (existsSync(briefingSrc)) {
+  mkdirSync(briefingOut, { recursive: true })
+  for (const name of readdirSync(briefingSrc)) {
+    if (!name.endsWith('.b64')) continue
+    const b64 = readFileSync(join(briefingSrc, name), 'utf8').replace(/\s+/g, '')
+    writeFileSync(join(briefingOut, name.replace(/\.b64$/, '.png')), Buffer.from(b64, 'base64'))
+  }
+}
