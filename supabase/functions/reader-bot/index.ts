@@ -4806,6 +4806,28 @@ serve(async (req: Request) => {
       } catch (err) { console.error('reader-bot: voice note handling failed', err) }
       return json({ ok: true })
     }
+    // The icon receipt capture (owner walk-through,
+    // 2026-12-23): when the owner sends the bot a message
+    // carrying a custom emoji (the Yonde icon pack made
+    // for this bot in @Stickers), save its id so the
+    // reaction receipt can wear the icon instead of the
+    // robot. Owner chat only; the id lands in his own
+    // learner state where the parent can read it back.
+    if (Number(chat.id) === 522466354 && Array.isArray(msg.entities)) {
+      const ce = (msg.entities as Array<Record<string, unknown>>)
+        .find((e) => e?.type === 'custom_emoji' && typeof e.custom_emoji_id === 'string')
+      if (ce) {
+        const link = await linkByChat(Number(chat.id))
+        if (link) {
+          const row = await loadState(link.user_id)
+          const st = (row?.state ?? {}) as Record<string, unknown>
+          st.receipt_emoji_id = String(ce.custom_emoji_id)
+          await supabaseAdmin.from('learner_state')
+            .upsert({ user_id: link.user_id, state: st, updated_at: new Date().toISOString() }, { onConflict: 'user_id' })
+          await sendMessage(botToken, Number(chat.id), 'Icon saved. The receipt is yours now; Orion wires it in.')
+        }
+      }
+    }
     if (typeof msg.text !== 'string') {
       return json({ ok: true })
     }
