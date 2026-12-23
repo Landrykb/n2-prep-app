@@ -3924,7 +3924,13 @@ serve(async (req: Request) => {
     // never the text of anything a member wrote. The set
     // is Telegram's standard reaction set, no custom
     // emoji, so it works in every group as it ships.
-    const REACTION_SCORE: Record<string, number> = { '👍': 1, '💯': 2 }
+    const REACTION_SCORE: Record<string, number> = { '❤': 1, '💯': 2 }
+    // The heart is the hero (owner, 2026-12-23): the
+    // double tap is Telegram's default quick reaction,
+    // the gesture everyone already has, so it carries
+    // the combined claim: got it (+1) and keep it.
+    // Thumbs up steps down to a light seen mark, no
+    // points, handled in the kind branches below.
     const REACTION_KNOWN = ['👍', '💯', '🤔', '❤', '🔥', '👎']
     const reactionKey = (e: string) => e.replace(/\uFE0F/g, '')
     const emojiSetOf = (list: unknown): Set<string> => {
@@ -4069,15 +4075,40 @@ serve(async (req: Request) => {
           if (emoji in REACTION_SCORE) {
             if (isGroup) {
               await addGroupReactionScore(chatId, telegramId, name, REACTION_SCORE[emoji])
-            } else if (reactorId && target.kind === 'card') {
-              const row = await cardRowFor(reactorId, target.ref)
-              if (emoji === '👍') {
+            }
+            if (emoji === '❤') {
+              // Hero heart, silent: the reaction itself is
+              // the feedback, a reply would spam the chat
+              // on the most common gesture there is. Got
+              // it is logged, and the keep lands in the
+              // reactor's own queue, in groups too.
+              if (reactorId && target.kind === 'card') {
+                const row = await cardRowFor(reactorId, target.ref)
                 if (row) {
                   await logEvent(reactorId, 'kanji_card_sent', {
                     kanji: target.ref, action: 'reaction-got', send: row.sends,
                   })
                 }
-              } else {
+                await registerKanjiCards(reactorId, [target.ref])
+              } else if (reactorId && target.kind === 'round') {
+                const { data: round } = await supabaseAdmin.from('group_quiz_rounds')
+                  .select('kanji').eq('id', target.ref).maybeSingle()
+                if (round) await registerKanjiCards(reactorId, [String(round.kanji)])
+              } else if (reactorId && target.kind === 'passage') {
+                await logEvent(reactorId, 'passage_completed', {
+                  passageId: target.ref, via: 'reaction', emoji,
+                })
+                const { data: passage } = await supabaseAdmin.from('reading_passages')
+                  .select('id, band, topic, text, tokens, new_word_candidates, grammar')
+                  .eq('id', target.ref).maybeSingle()
+                if (passage) {
+                  const keep = await reactionPassageKanji(passage as Record<string, unknown>)
+                  if (keep.length) await registerKanjiCards(reactorId, keep)
+                }
+              }
+            } else if (reactorId && target.kind === 'card') {
+              const row = await cardRowFor(reactorId, target.ref)
+              {
                 // Fully got it on a card counts like a
                 // correct answer: a pending quiz resolves
                 // through the grading path itself; on an
@@ -4111,14 +4142,17 @@ serve(async (req: Request) => {
             }
             if (emoji === '🤔') {
               await explainCardReaction(chatId, messageId, kanji)
-            } else if (emoji === '❤') {
+            } else if (emoji === '👍') {
+              // The light mark (owner, 2026-12-23): seen,
+              // still working on it. No points, no keep,
+              // no reply; a personal read receipt only.
               if (reactorId) {
-                await registerKanjiCards(reactorId, [kanji])
-                await reactionReply(chatId, messageId,
-                  `Kept. ${kanji} joins your own cards and will come back to you.`)
-              } else {
-                await reactionReply(chatId, messageId,
-                  'Link your account in a private chat with me and keeps like this follow you into the app.')
+                const row = await cardRowFor(reactorId, kanji)
+                if (row) {
+                  await logEvent(reactorId, 'kanji_card_sent', {
+                    kanji, action: 'reaction-seen', send: row.sends,
+                  })
+                }
               }
             } else if (emoji === '🔥') {
               const key = await soundKeyFor(kanji)
@@ -4200,17 +4234,6 @@ serve(async (req: Request) => {
                     'This passage carries no tagged grammar point yet. Its words are in the readings block under the passage.')
                 }
               }
-            } else if (emoji === '❤') {
-              if (reactorId) {
-                const keep = await reactionPassageKanji(prow)
-                if (keep.length) await registerKanjiCards(reactorId, keep)
-                await reactionReply(chatId, messageId, keep.length
-                  ? `Kept. These join your own cards: ${keep.join(' · ')}`
-                  : 'Kept. Nothing new in this one for your cards.')
-              } else {
-                await reactionReply(chatId, messageId,
-                  'Link your account in a private chat with me and keeps like this follow you into the app.')
-              }
             } else if (emoji === '🔥') {
               const keep = await reactionPassageKanji(prow)
               const first = keep[0]
@@ -4285,10 +4308,10 @@ serve(async (req: Request) => {
       'Post a kanji card with /card, or start a group round with /quiz. Anyone can answer by tapping a reading. /score shows the board.',
       '',
       'Reactions are answers too:',
-      '👍 Got it (+1)',
+      '❤️ Got it and keep it (+1)',
       '💯 Fully got it (+2)',
       '🤔 Explain this one',
-      '❤️ Keep it in my own cards',
+      '👍 Seen it, still working on it',
       '🔥 More like this',
       '👎 Too hard for now',
       '',
