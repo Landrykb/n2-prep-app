@@ -4129,6 +4129,20 @@ serve(async (req: Request) => {
         const { error: claimError } = await supabaseAdmin.from('reaction_actions')
           .insert({ chat_id: chatId, message_id: messageId, user_id: telegramId, emoji, applied: true })
         if (claimError) continue
+        // The visible receipt (owner, 2026-12-23: "I
+        // reacted but I don't see anything"). The silent
+        // reactions (heart, 100, thumbs up) do real work
+        // with no reply by design; in a group the board
+        // shows it, but a private chat has no board, so
+        // the bot answers with its own eyes reaction on
+        // the same message: counted, seen, no new message.
+        // Groups get no receipt; the board is theirs.
+        if (!isGroup && ['❤', '💯', '👍'].includes(emoji)) {
+          await tg(botToken, 'setMessageReaction', {
+            chat_id: chatId, message_id: messageId,
+            reaction: [{ type: 'emoji', emoji: '👀' }],
+          }).catch(() => null)
+        }
         try {
           if (emoji in REACTION_SCORE) {
             if (isGroup) {
