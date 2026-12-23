@@ -3354,7 +3354,12 @@ serve(async (req: Request) => {
       const optionRows = quizOpts
         ? [0, 2].map((i) => quizOpts.options.slice(i, i + 2).map((opt, j) => ({
             text: opt,
-            callback_data: `cardans:${row.kanji}:${i + j}`,
+            // The seed rides the button (owner, 2026-12-23):
+            // the options are a deterministic function of
+            // kanji + readings + seed, so any card ever
+            // sent can be graded from its own buttons
+            // alone, with no saved state to expire.
+            callback_data: `cardans:${row.kanji}:${row.sends + 1}:${i + j}`,
           })))
         : []
       const res = await tg(botToken, 'sendPhoto', {
@@ -3656,14 +3661,67 @@ serve(async (req: Request) => {
       if (data.startsWith('cardans:')) {
         // A tapped reading button (issue #46): grade the
         // chosen option exactly like a typed answer.
-        const idx = Number(data.split(':')[2])
+        // Buttons must always work (owner, 2026-12-23:
+        // even on cards from days ago), so grading never
+        // depends on the saved quiz alone. The saved quiz
+        // wins when it is this very message (a batch in
+        // flight continues); otherwise the options are
+        // rebuilt deterministically from the seed on the
+        // button, or, for buttons sent before seeds, from
+        // the step number in the message caption.
+        const parts = data.split(':')
+        let idx = Number(parts[2])
+        let seed: number | null = null
+        if (parts.length >= 4) { seed = Number(parts[2]); idx = Number(parts[3]) }
         const quiz = await loadCardQuiz(link.user_id)
-        if (!quiz || quiz.current !== kanji || !quiz.options?.[idx]) {
+        if (quiz && quiz.current === kanji && quiz.messageId === messageId && quiz.options?.[idx]) {
           await answer('')
+          await resolveCardQuestion(chatId, link.user_id, { ...quiz, messageId }, quiz.options[idx])
           return
         }
+        const readings = await readingsFor(kanji)
+        if (!readings || !row) { await answer(''); return }
+        if (seed === null || Number.isNaN(seed)) {
+          const cap = String(msg.caption ?? '')
+          const m = cap.match(/·\s*(\d+)\s*\//)
+          seed = m ? Number(m[1]) : row.sends
+        }
+        const key = await soundKeyFor(kanji)
+        const pool = (key?.breakers ?? []).map((b) => b.r)
+        const rebuilt = readingOptions(kanji, readings[0], readings[1], pool, seed)
+        if (!rebuilt || !rebuilt.options?.[idx]) { await answer(''); return }
         await answer('')
-        await resolveCardQuestion(chatId, link.user_id, { ...quiz, messageId }, quiz.options[idx])
+        if (!quiz || quiz.current === kanji) {
+          await resolveCardQuestion(chatId, link.user_id, {
+            queue: [], current: kanji, messageId, total: 1, done: 0, right: 0,
+            familyLabel: '', options: rebuilt.options,
+          }, rebuilt.options[idx])
+        } else {
+          // A batch for another kanji is in flight: grade
+          // this card on its own and leave the batch
+          // state untouched.
+          const graded = gradeReading(rebuilt.options[idx], readings[0], readings[1])
+          const primary = kataToHira(String(readings[0] || '').split('・')[0].trim())
+            || String(readings[1] || '').split('・')[0].replace(/[()]/g, '').trim()
+          const url = await cardSignedUrl(kanji, 'answer')
+          if (url) {
+            const editRes = await tg(botToken, 'editMessageMedia', {
+              chat_id: chatId, message_id: messageId,
+              media: { type: 'photo', media: url, caption: `${graded.correct ? `✓ ${kanji} ${primary}` : `${kanji} reads ${primary}. It comes back in a few hours.`} · ${row.sends}/${CARD_ECHO_HOURS.length}` },
+              reply_markup: { inline_keyboard: [] },
+            }).catch(() => null) as { ok?: boolean } | null
+            if (editRes?.ok) await recordReactionTarget(chatId, messageId, 'card', kanji, link.user_id)
+          }
+          if (!graded.correct) {
+            await supabaseAdmin.from('kanji_cards')
+              .update({ sends: Math.max(0, row.sends - 1), next_due_at: new Date(Date.now() + 3 * 3600_000).toISOString() })
+              .eq('user_id', link.user_id).eq('kanji', kanji)
+          }
+          await logEvent(link.user_id, 'kanji_card_sent', {
+            kanji, action: graded.correct ? 'read-correct' : 'read-wrong', send: row.sends,
+          })
+          if (primary) await speakReading(chatId, primary)
+        }
         return
       }
       if (data.startsWith('cardshow:')) {
@@ -4876,6 +4934,23 @@ serve(async (req: Request) => {
               await sendMessage(botToken, chatId, bt(claimLang, 'welcome'), { reply_markup: continuationKeyboard(claimLang) })
             }
           }
+        }
+      } else if (cmd === '/card') {
+        // A card on demand in private chat (owner found it
+        // missing, 2026-12-23: /card existed only as a
+        // group command). The next due card goes out, or
+        // the soonest upcoming one when nothing is due;
+        // an empty deck gets one honest line.
+        const cardLink = await linkByChat(chatId)
+        if (cardLink) {
+          const { data: rows } = await supabaseAdmin.from('kanji_cards')
+            .select('user_id, kanji, sends, first_seen_at')
+            .eq('user_id', cardLink.user_id)
+            .lt('sends', CARD_ECHO_HOURS.length)
+            .order('next_due_at', { ascending: true }).limit(1)
+          const row = (rows?.[0] ?? null) as CardRow | null
+          if (row) await startCardQuiz(chatId, [row], '')
+          else await sendMessage(botToken, chatId, 'No cards are waiting right now. New ones join your deck as passages introduce new kanji.')
         }
       } else if (cmd === '/read') {
         await handleRead(chatId, { interactive: true })
