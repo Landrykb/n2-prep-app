@@ -248,7 +248,12 @@ serve(async (req: Request) => {
   if (userError || !user) return json({ error: 'Unauthorized' }, 401)
   const userId = user.id
 
-  const body = await req.json().catch(() => ({})) as { excludeIds?: unknown }
+  const body = await req.json().catch(() => ({})) as { excludeIds?: unknown; serveTap?: unknown }
+  // The one-shot serve tap (owner, 2026-12-24): the app
+  // sends the level its user just picked, for THIS request
+  // only. Nothing is stored; the next request resolves the
+  // standing basis again.
+  const serveTap = typeof body?.serveTap === 'string' ? body.serveTap : null
   const excludeIds = Array.isArray(body?.excludeIds)
     ? body.excludeIds.filter((x): x is string => typeof x === 'string')
     : []
@@ -285,6 +290,7 @@ serve(async (req: Request) => {
     declaredAt: link?.declared_at ?? null,
     stateDeclaredBand: typeof stateDeclared?.band === 'string' ? stateDeclared.band : null,
     stateDeclaredAt: typeof stateDeclared?.at === 'string' ? stateDeclared.at : null,
+    serveTap,
   })
   const joke = isJoke === true
   const hasDiagnosis = bandSource === 'diagnosis'
@@ -293,7 +299,7 @@ serve(async (req: Request) => {
   const encounters = (Array.isArray(state.encounters) ? state.encounters : [])
     .filter((w): w is string => typeof w === 'string')
   const known = buildKnownSet(queue, encounters, credit)
-  const pace = bandSource === 'declared' && joke ? 'foundations' : 'standard'
+  const pace = (bandSource === 'declared' || bandSource === 'tap') && joke ? 'foundations' : 'standard'
 
   const seenKanji = seenKanjiSet([
     ...queue.map((i) => (typeof i?.front === 'string' ? i.front : '')),
@@ -302,7 +308,7 @@ serve(async (req: Request) => {
   const batchWords = currentBatchWords(queue)
   const fitOpts = { seenKanji, batchWords }
   const fitStep = Number(link?.fit_step ?? 0) || 0
-  const serveBand = serveBandFor(resolvedBand, fitStep) ?? band
+  const serveBand = bandSource === 'tap' ? resolvedBand : (serveBandFor(resolvedBand, fitStep) ?? band)
 
   // The level ask, as data: no basis at all (and not cold — cold
   // has its starter track below). The bot asks with buttons; the

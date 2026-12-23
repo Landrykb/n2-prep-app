@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { X, CheckCircle2, Circle, Lock, Compass, Target, HeartPulse, ArrowRight } from 'lucide-react'
 import { PERSONAS, PAINS, PROOF_TARGETS, saveProfile, ladderWithStatus, drySpellDays, PROOF_LADDER } from '../lib/profile.js'
 import { loadMetrics } from '../lib/metrics.js'
-import { saveDeclaredLevel } from '../lib/learnerState.js'
+import { collectLearnerState, saveDeclaredLevel, saveServeTap } from '../lib/learnerState.js'
 import { BANDS } from '../lib/readerFit.js'
 import { useLanguage } from '../hooks/useLanguage.js'
 import Skeleton, { SkeletonText } from './Skeleton.jsx'
@@ -21,6 +21,10 @@ export function OnboardingFlow({ initial, onDone, onClose, setActive }) {
   const [proofTarget, setProofTarget] = useState(initial?.proofTarget || '')
   const [realLifeGoal, setRealLifeGoal] = useState(initial?.realLifeGoal || '')
   const [savedProfile, setSavedProfile] = useState(null) // first-run handoff panel
+  // A returning editor may already carry a checkup: for them
+  // the level tap below is one-shot (one read, then the
+  // tested level returns), never a standing declaration.
+  const hasDiagnosis = typeof collectLearnerState().diagnosis?.jlptEstimate === 'string'
   // UX batch (issue #50, items 6 + 11): the build tap shows a
   // pressed state and a plan-shaped skeleton while the plan is
   // put together, and Q1's six personas arrive in two sub-steps
@@ -74,10 +78,10 @@ export function OnboardingFlow({ initial, onDone, onClose, setActive }) {
           {t('twin.level.takeCheckup')}
         </button>
         <div className="space-y-2">
-          <p className="text-sm text-slate-300">{t('problem.nextLevelLine')}</p>
+          <p className="text-sm text-slate-300">{hasDiagnosis ? t('problem.nextLevelOnce') : t('problem.nextLevelLine')}</p>
           <div className="flex flex-wrap gap-2">
             {[...BANDS, 'N7'].map((b) => (
-              <button key={b} onClick={() => { saveDeclaredLevel(b); handoff('session') }} className="px-3 py-2 rounded-xl bg-bun-700 hover:bg-bun-600 text-slate-100 text-sm font-semibold">
+              <button key={b} onClick={() => { if (hasDiagnosis) saveServeTap(b); else saveDeclaredLevel(b); handoff('session') }} className="px-3 py-2 rounded-xl bg-bun-700 hover:bg-bun-600 text-slate-100 text-sm font-semibold">
                 {b === 'N7' ? 'N7+' : b}
               </button>
             ))}

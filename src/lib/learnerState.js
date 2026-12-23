@@ -48,6 +48,37 @@ export function loadDeclaredLevel() {
   } catch { return null }
 }
 
+// The one-shot serve tap (owner, 2026-12-24): changing the
+// level is "to get something of higher or lower level once;
+// immediately after, the tested materials." A pick over a
+// checkup is stored HERE, device-local and never synced:
+// the Reader on this device peeks it on its next load,
+// sends it with that one serve request, and clears it the
+// moment the serve lands. It is never a standing level.
+export const SERVE_TAP_KEY = 'jpn:serveTap:v1'
+const SERVE_TAP_BANDS = ['N5', 'N4', 'N3', 'N2', 'N1', 'N7']
+const SERVE_TAP_MAX_AGE_MS = 30 * 60 * 1000
+
+export function saveServeTap(band) {
+  const record = { band, at: new Date().toISOString() }
+  try { localStorage.setItem(SERVE_TAP_KEY, JSON.stringify(record)) } catch { /* storage unavailable: the tap simply does not survive */ }
+  return record
+}
+
+export function peekServeTap() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SERVE_TAP_KEY) || 'null')
+    if (!parsed || !SERVE_TAP_BANDS.includes(parsed.band)) return null
+    const age = Date.now() - Date.parse(parsed.at ?? '')
+    if (!Number.isFinite(age) || age < 0 || age > SERVE_TAP_MAX_AGE_MS) return null
+    return parsed.band
+  } catch { return null }
+}
+
+export function clearServeTap() {
+  try { localStorage.removeItem(SERVE_TAP_KEY) } catch { /* nothing to clear */ }
+}
+
 /** Record a declaration (raw band, 'N7' included) and notify the
  *  save-event bus so stateSync pushes the new state document. */
 export function saveDeclaredLevel(band) {

@@ -4,7 +4,7 @@ import { supabase, isSupabaseConfigured } from '../lib/supabaseClient.js'
 import { useAuth } from '../hooks/useAuth.js'
 import { useLanguage } from '../hooks/useLanguage.js'
 import { useFurigana } from '../hooks/useFurigana.js'
-import { collectLearnerState, saveDeclaredLevel } from '../lib/learnerState.js'
+import { clearServeTap, collectLearnerState, peekServeTap, saveDeclaredLevel } from '../lib/learnerState.js'
 import { addToQueue, loadQueue, queueItemId } from '../lib/queue.js'
 import { loadDictionary } from '../lib/dictionary.js'
 import { recordMetric } from '../lib/metrics.js'
@@ -383,6 +383,8 @@ export default function Reader({ setActive, onSignIn }) {
       passage,
       ratio,
       coldStart: false,
+      source: ctx.source,
+      bandLabel: ctx.band,
       newWords,
       sentNewCount: newWords.length,
       stepLine,
@@ -391,11 +393,11 @@ export default function Reader({ setActive, onSignIn }) {
     }
   }
 
-  const tryServe = async (ctx, excluded) => {
+  const tryServe = async (ctx, excluded, serveTap = null) => {
     if (!isSupabaseConfigured || !supabase) return null
     try {
       const { data, error } = await supabase.functions.invoke('reader-serve', {
-        body: { excludeIds: (excluded || []).map(String) },
+        body: { excludeIds: (excluded || []).map(String), ...(serveTap ? { serveTap } : {}) },
       })
       if (error || !data) return null
       // The server's need_level verdict is INFORMATION, not a miss
@@ -453,6 +455,11 @@ export default function Reader({ setActive, onSignIn }) {
         // pattern (learnerState.js) — the same document the bot reads
         // server-side after sync.
         const state = collectLearnerState()
+        // The one-shot serve tap (owner, 2026-12-24): peeked,
+        // not yet cleared. It governs THIS load's first serve
+        // only; the sync return below leaves it pending, a
+        // presented serve or an empty shelf spends it.
+        const serveTap = peekServeTap()
         const queue = Array.isArray(state.queue) ? state.queue : []
         const diagnosisBand = typeof state.diagnosis?.jlptEstimate === 'string' ? state.diagnosis.jlptEstimate : null
 
@@ -545,6 +552,20 @@ export default function Reader({ setActive, onSignIn }) {
         }
         const serveBand = serveBandFor(resolvedBand, fitStep) ?? band
         const cold = source === 'none' && isColdStart(hasDiagnosis, countKnownContent(known))
+        // The tapped resolution, when a tap is pending: its own
+        // band, its own deck credit, no fit step. The standing
+        // ctx below stays untouched, so every serve after the
+        // first is a tested-level serve again.
+        const tapped = serveTap
+          ? resolveBand({ diagnosisBand, declaredBand, declaredAt, stateDeclaredBand, stateDeclaredAt, serveTap })
+          : null
+        const tapCtx = tapped && tapped.band
+          ? {
+              resolvedBand: tapped.band, serveBand: tapped.band, band: tapped.band,
+              source: 'tap', fitStep: 0,
+              known: buildKnownSet(queue, encounters, deckCreditSet(deckLevels, tapped.band)),
+            }
+          : null
 
         const { data: bank, error: bankError } = await supabase
           .from('reading_passages')
@@ -598,8 +619,9 @@ export default function Reader({ setActive, onSignIn }) {
         const ctx = { bank, known, deckLevels, serveBand, band, resolvedBand, fitStep, fitState, hasLink, source, cold, recentIds, queueLength: queue.length, encounters, seenKanji, batchWords, dictByWord }
         ctxRef.current = ctx
         excludedRef.current = []
-        setBandSource(source)
-        setDisplayBand(band)
+        setBandSource(tapCtx ? 'tap' : source)
+        setDisplayBand(tapCtx ? tapCtx.band : band)
+        const firstCtx = tapCtx ? { ...ctx, ...tapCtx } : ctx
         setCanFit(hasLink)
         // Cooked from Heard Words (Doc 22): the Heard panel's
         // door sets this flag — go straight to the server
@@ -622,17 +644,18 @@ export default function Reader({ setActive, onSignIn }) {
           }
         }
         if (!cook) {
-          const first = doPick(ctx, [])
-          if (first) { present(first); return }
+          const first = doPick(firstCtx, [])
+          if (first) { if (tapCtx) clearServeTap(); present(first); return }
         }
         // Bank miss (or a cook request): ask the server pipeline
         // (amendment #16) — it can fit from the full bank and
         // generate a fitted passage, like the bot.
         if (!cold && bank.length > 0) {
           setPhase('digging')
-          const served = await tryServe(ctx, [])
+          const served = await tryServe(firstCtx, [], serveTap)
           if (cancelled) return
           if (served && !served.needLevel) {
+            if (tapCtx) clearServeTap()
             if (cook) { dispatchCookResult(true); if (served.generated) sendCookedToDm(served) }
             present(served); return
           }
@@ -644,6 +667,7 @@ export default function Reader({ setActive, onSignIn }) {
           if (first) { dispatchCookResult(true); present(first); return }
           dispatchCookResult(false)
         }
+        if (serveTap) clearServeTap() // the tapped serve was attempted; the tap is spent
         setEmptyKind(bank.length === 0 || cold ? 'shelf' : 'nofit')
         setPhase('empty')
       } catch {
@@ -1085,10 +1109,14 @@ export default function Reader({ setActive, onSignIn }) {
     const n = p.sentNewCount ?? p.newWords.length
     const words = t(n === 1 ? 'reader.newWordOne' : 'reader.newWordsMany', { count: n })
     let text
-    if (bandSource === 'diagnosis') {
-      text = t('reader.footerDiagnosis', { band: displayBand, pct, words })
-    } else if (bandSource === 'declared') {
-      text = t('reader.footerDeclared', { band: displayBand, pct, words })
+    const src = p.source ?? bandSource
+    const bandShown = p.bandLabel ?? displayBand
+    if (src === 'tap') {
+      text = t('reader.footerTap', { band: bandShown, pct, words })
+    } else if (src === 'diagnosis') {
+      text = t('reader.footerDiagnosis', { band: bandShown, pct, words })
+    } else if (src === 'declared') {
+      text = t('reader.footerDeclared', { band: bandShown, pct, words })
     } else {
       text = t('reader.footerQueue', { pct, words })
     }

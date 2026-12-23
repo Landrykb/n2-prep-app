@@ -1178,7 +1178,7 @@ serve(async (req: Request) => {
       // only chooses where in the window to aim. No basis → no
       // serve band → the gentle N4 default in `band` stands.
       const fitStep = Number(link.fit_step ?? 0) || 0
-      const serveBand = serveBandFor(basisBand, fitStep) ?? band
+      const serveBand = bandSource === 'tap' ? basisBand : (serveBandFor(basisBand, fitStep) ?? band)
 
       // The level ask (Doc 16 §5 amendment #3): a linked learner
       // with NO band basis gets one question before any passage —
@@ -2050,36 +2050,51 @@ serve(async (req: Request) => {
         return
       }
 
-      const declaredAtIso = new Date().toISOString()
-      const { error } = await supabaseAdmin
-        .from('telegram_links')
-        .update({ declared_band: choice, declared_at: declaredAtIso })
-        .eq('user_id', link.user_id)
-      if (error) {
-        console.error('reader-bot: declared band write failed')
-        await answer(bt(lang, 'common.saveFailedToast'))
-        return
-      }
-      // The shared declaration contract (amendment #7): mirror the
-      // declaration into learner_state.state.declaredLevel — the
-      // same { band, at } shape the app writes — so resolveBand's
-      // timestamp precedence sees this tap from both surfaces.
-      // Conservative write-back in handleMine's pattern: only when
-      // a state row already exists (never fabricate one), and
-      // best-effort — the telegram_links write above is the record.
+      // One-shot over a checkup (owner, 2026-12-24): "changing
+      // it is to get something of higher or lower level once;
+      // immediately after, the tested materials." When a
+      // diagnosis exists, the tap buys the serve below and
+      // leaves NO standing trace: no declared_band on the
+      // row, no declaredLevel in the state document. The
+      // tested level stays the only standing signal a
+      // diagnosed learner has, in every store and every
+      // code path. Without a diagnosis the tap IS the
+      // standing starting level and is recorded exactly as
+      // amendment #7 designed.
       const declRow = await loadState(link.user_id)
-      if (declRow?.state) {
-        const nextState = {
-          ...(declRow.state as Record<string, unknown>),
-          declaredLevel: { band: choice, at: declaredAtIso },
+      const declState = (declRow?.state ?? {}) as Record<string, unknown>
+      const hasDiagnosis = typeof (declState.diagnosis as Record<string, unknown> | undefined)?.jlptEstimate === 'string'
+      const declaredAtIso = new Date().toISOString()
+      if (!hasDiagnosis) {
+        const { error } = await supabaseAdmin
+          .from('telegram_links')
+          .update({ declared_band: choice, declared_at: declaredAtIso })
+          .eq('user_id', link.user_id)
+        if (error) {
+          console.error('reader-bot: declared band write failed')
+          await answer(bt(lang, 'common.saveFailedToast'))
+          return
         }
-        const { error: declError } = await supabaseAdmin
-          .from('learner_state')
-          .upsert(
-            { user_id: link.user_id, state: nextState, updated_at: new Date().toISOString() },
-            { onConflict: 'user_id' },
-          )
-        if (declError) console.error('reader-bot: declaredLevel mirror write failed')
+        // The shared declaration contract (amendment #7): mirror the
+        // declaration into learner_state.state.declaredLevel — the
+        // same { band, at } shape the app writes — so resolveBand's
+        // timestamp precedence sees this tap from both surfaces.
+        // Conservative write-back in handleMine's pattern: only when
+        // a state row already exists (never fabricate one), and
+        // best-effort — the telegram_links write above is the record.
+        if (declRow?.state) {
+          const nextState = {
+            ...(declRow.state as Record<string, unknown>),
+            declaredLevel: { band: choice, at: declaredAtIso },
+          }
+          const { error: declError } = await supabaseAdmin
+            .from('learner_state')
+            .upsert(
+              { user_id: link.user_id, state: nextState, updated_at: new Date().toISOString() },
+              { onConflict: 'user_id' },
+            )
+          if (declError) console.error('reader-bot: declaredLevel mirror write failed')
+        }
       }
       // The metric carries the RAW value, N7 included.
       await logEvent(link.user_id, 'level_declared', { band: choice })
@@ -4175,6 +4190,30 @@ serve(async (req: Request) => {
     // heart on it landed nowhere because the reply was
     // never a target, the explain-card gap one surface
     // over).
+    // Fire-reaction card sends (issue #79): a card the
+    // fire picks may need a render first (its faces were
+    // purged, or it is brand new). A bare sendKanjiCard
+    // queues that render and goes silent, and a queued
+    // render with no chat on the job delivers nowhere:
+    // the owner fired on a finished card, the fallback
+    // card rendered six seconds later, and nothing ever
+    // arrived. Reaction sends therefore carry the chat
+    // as the job's on-demand delivery, like /card does,
+    // and a queued or failed send answers the tap.
+    const sendReactionCard = async (
+      chatId: number, messageId: number, row: CardRow,
+    ): Promise<void> => {
+      const res = await sendKanjiCard(chatId, row, {
+        pos: 1, total: 1, familyLabel: '', onDemandChat: chatId,
+      })
+      if (res.status === 'queued') {
+        await reactionReply(chatId, messageId,
+          'Drawing that card now. It arrives here in a few seconds.')
+      } else if (res.status === 'failed') {
+        await reactionReply(chatId, messageId,
+          'That card would not draw just now. It stays in your deck for its next turn.')
+      }
+    }
     const reactionReply = async (chatId: number, messageId: number, text: string) => {
       const sent = await sendMessage(botToken, chatId, text, {
         reply_parameters: { message_id: messageId },
@@ -4455,7 +4494,7 @@ serve(async (req: Request) => {
                 if (member) {
                   await registerKanjiCards(reactorId, [member])
                   const memberRow = await cardRowFor(reactorId, member)
-                  if (memberRow) await sendKanjiCard(chatId, memberRow)
+                  if (memberRow) await sendReactionCard(chatId, messageId, memberRow)
                 } else {
                   const { data: due } = await supabaseAdmin.from('kanji_cards')
                     .select('user_id, kanji, sends, first_seen_at')
@@ -4463,7 +4502,7 @@ serve(async (req: Request) => {
                     .lt('sends', CARD_ECHO_HOURS.length)
                     .order('next_due_at', { ascending: true }).limit(1)
                   const dueRow = (due?.[0] ?? null) as CardRow | null
-                  if (dueRow) await sendKanjiCard(chatId, dueRow)
+                  if (dueRow) await sendReactionCard(chatId, messageId, dueRow)
                 }
               }
             } else if (emoji === '👎') {
@@ -4538,7 +4577,7 @@ serve(async (req: Request) => {
               if (first && reactorId) {
                 await registerKanjiCards(reactorId, [first])
                 const row = await cardRowFor(reactorId, first)
-                if (row) await sendKanjiCard(chatId, row)
+                if (row) await sendReactionCard(chatId, messageId, row)
               } else if (first && isGroup) {
                 await startGroupRound(chatId, user, first)
               }
