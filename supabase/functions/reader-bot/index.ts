@@ -4639,8 +4639,16 @@ serve(async (req: Request) => {
     // /yonde in the group. Pinning is attempted and
     // forgiven: it needs admin rights the bot may not
     // have, and the briefing must land either way.
+    // The movement line (owner, 2026-12-25, issue #81):
+    // the daily practice the group surfaces already run,
+    // named once and used in both places it belongs: the
+    // briefing that welcomes a group, and the coach
+    // update that closes each day. Against the drift of
+    // Japanese as an exam to cram, pass and forget.
+    const MOVEMENT_LINE = 'A village that reads together, a little every day.'
     const GROUP_BRIEFING = [
       'Yonde lives here now. Summon your Japanese, together.',
+      MOVEMENT_LINE,
       '',
       'Post a kanji card with /card, or start a group round with /quiz. Anyone can answer by tapping a reading. /score shows the board.',
       '',
@@ -4937,6 +4945,7 @@ serve(async (req: Request) => {
         } else {
           lines.push('/card starts a round on one kanji. First correct tap takes the point.')
         }
+        lines.push(MOVEMENT_LINE)
         const sent = await sendMessage(botToken, chatId, lines.join('\n\n'))
         if (!sent) {
           // The post never landed: release every claim
