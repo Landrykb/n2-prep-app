@@ -696,19 +696,13 @@ serve(async (req: Request) => {
           if (!names.includes('card') || !names.includes('jlpt') || !names.includes('koe')) {
             await tg(botToken, 'setMyCommands', {
               commands: [
+                { command: 'koe', description: 'Talk with Koe, your Sensei' },
                 { command: 'read', description: 'Send me a passage at my level' },
                 { command: 'card', description: 'Next kanji card: read it, tap the reading' },
-                { command: 'koe', description: 'Talk with Koe, your Sensei' },
-                { command: 'quiz', description: 'Start a kanji round: one kanji, tap the reading' },
-                { command: 'score', description: 'The reaction and quiz board' },
-                { command: 'jlpt', description: 'Days left to the JLPT' },
-                { command: 'app', description: 'Open Yonde: sessions, checkup, calls' },
-                { command: 'level', description: 'Tell Hori your level (one tap)' },
                 { command: 'listen', description: 'Heard Words: I keep only the words you hear' },
                 { command: 'stop', description: 'Stop listening (Heard Words session)' },
-                { command: 'start', description: 'Link this chat to your Yonde account' },
-                { command: 'unlink', description: 'Disconnect this chat from Yonde' },
-                { command: 'yonde', description: 'Show the briefing: commands and reactions' },
+                { command: 'level', description: 'Tell Hori your level (one tap)' },
+                { command: 'app', description: 'Open Yonde: sessions, checkup, calls' },
                 { command: 'help', description: 'What I can do' },
               ],
             })
