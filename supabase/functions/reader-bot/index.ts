@@ -693,11 +693,12 @@ serve(async (req: Request) => {
         try {
           const cmds = await tg(botToken, 'getMyCommands', {}) as { result?: Array<{ command: string }> } | null
           const names = (cmds?.result ?? []).map((c) => c.command)
-          if (!names.includes('card') || !names.includes('jlpt')) {
+          if (!names.includes('card') || !names.includes('jlpt') || !names.includes('koe')) {
             await tg(botToken, 'setMyCommands', {
               commands: [
                 { command: 'read', description: 'Send me a passage at my level' },
                 { command: 'card', description: 'Next kanji card: read it, tap the reading' },
+                { command: 'koe', description: 'Talk with Koe, your Sensei' },
                 { command: 'quiz', description: 'Start a kanji round: one kanji, tap the reading' },
                 { command: 'score', description: 'The reaction and quiz board' },
                 { command: 'jlpt', description: 'Days left to the JLPT' },
@@ -746,7 +747,7 @@ serve(async (req: Request) => {
     const recordReactionTarget = async (
       chatId: number,
       messageId: number,
-      kind: 'card' | 'passage' | 'round',
+      kind: 'card' | 'passage' | 'round' | 'tutor',
       ref: string,
       ownerUserId?: string | null,
       replace = false,
@@ -4323,6 +4324,224 @@ serve(async (req: Request) => {
       return [...new Set(pool)].filter((k) => !BASIC_KANJI.has(k)).slice(0, 4)
     }
 
+
+    // ---------- Koe, the tutor, on Telegram (issue #86) ----------
+    // The app tutor's other door: a linked learner who writes
+    // words here gets Koe herself, pitched by the same state
+    // document the app reads (call name, level basis, queue,
+    // due cards, the last passage, the week's reaction
+    // signals), with the thread kept in that document. Her
+    // replies carry the doors as inline buttons and are
+    // reaction targets themselves (kind 'tutor', migration
+    // 00038): a reaction on an answer is a follow-up turn.
+    const TUTOR_PERSONA = [
+      'You are Koe, the Sensei of Yonde, talking with one learner in a private Telegram chat. You speak in your own voice: warm, unhurried, quietly expectant, never scolding. Behind you works a fleet: Saki plans the daily session, Nao fixes slips, Tsuku makes fitted reading passages, Hori mines real documents, Michi writes the weekly letter.',
+      'Teach Japanese across JLPT N5 to N1 and beyond, BJT, kanji, grammar, reading and listening. Answer in plain text only: no markdown, no bold, no tables. Keep answers concise, two to four short paragraphs at most. When you explain grammar, vocabulary or keigo, give at least one Japanese example sentence with romaji and a natural English translation. Pitch everything by the learner context below; do not recite it back verbatim. If the learner makes a mistake, correct it gently and ask one short follow-up. One question at a time.',
+    ].join('\n')
+
+    const tutorKeyboard = () => ({
+      inline_keyboard: [[
+        { text: 'A fitted passage', callback_data: 'tutor:passage' },
+        { text: 'A kanji card', callback_data: 'tutor:card' },
+        { text: 'Start listening', callback_data: 'tutor:listen' },
+      ]],
+    })
+
+    const saveStateDoc = async (userId: string, state: Record<string, unknown>) => {
+      await supabaseAdmin.from('learner_state')
+        .upsert({ user_id: userId, state, updated_at: new Date().toISOString() }, { onConflict: 'user_id' })
+    }
+
+    // The name rules, identical to the app tutor's
+    // (src/lib/tutorActions.js nameFromMessage).
+    const tutorNameFromText = (text: string, awaiting: boolean): string | null => {
+      const src = String(text || '').trim()
+      if (!src || src.includes('\n')) return null
+      const clean = (raw: string) => {
+        const name = raw.trim().replace(/[。.!！]+$/, '').trim().slice(0, 40)
+        return name && !/[?？]/.test(name) ? name : null
+      }
+      const explicit = src.match(/^(?:please\s+)?call me\s+(.+)$/i)
+        || src.match(/^my name is\s+(.+)$/i)
+        || src.match(/^(?:change|set) my name to\s+(.+)$/i)
+      if (explicit) return clean(explicit[1])
+      if (awaiting && src.length <= 40 && src.split(/\s+/).length <= 4 && !/[?？]/.test(src)) return clean(src)
+      return null
+    }
+
+    const tutorContextBot = async (
+      link: { user_id: string; chat_id: number | string; declared_band?: string | null; declared_at?: string | null },
+      state: Record<string, unknown>,
+    ): Promise<string> => {
+      const lines: string[] = []
+      const callName = state.callName as { name?: string } | undefined
+      if (callName?.name) lines.push(`The learner's name is ${callName.name}. Address them by it, naturally.`)
+      const { band, bandSource } = knownFor(state, declaredOf(link))
+      if (band) lines.push(`Level basis: ${band} (${bandSource === 'diagnosis' ? 'from their checkup' : 'declared by the learner'}).`)
+      const queue = Array.isArray(state.queue) ? (state.queue as Array<Record<string, unknown>>) : []
+      if (queue.length) {
+        const now = Date.now()
+        const due = queue.filter((i) => {
+          const f = i.fsrs as { due?: string } | undefined
+          return f?.due && new Date(f.due).getTime() <= now
+        }).length
+        lines.push(`Review queue: ${queue.length} cards, ${due} due now.`)
+      }
+      const { data: dueCards } = await supabaseAdmin.from('kanji_cards')
+        .select('kanji').eq('user_id', link.user_id)
+        .lt('sends', CARD_ECHO_HOURS.length).lte('next_due_at', new Date().toISOString()).limit(50)
+      if (dueCards?.length) lines.push(`Kanji cards due now: ${dueCards.length}.`)
+      const { data: sent } = await supabaseAdmin.from('metrics_events')
+        .select('payload, created_at').eq('user_id', link.user_id).eq('type', 'passage_sent')
+        .order('created_at', { ascending: false }).limit(1)
+      const pid = (sent?.[0]?.payload as { passageId?: string } | undefined)?.passageId
+      if (pid) {
+        const { data: passage } = await supabaseAdmin.from('reading_passages')
+          .select('topic, text').eq('id', pid).maybeSingle()
+        if (passage) {
+          lines.push(`The last passage you served them: topic ${String(passage.topic ?? '')}. It begins: ${String(passage.text ?? '').slice(0, 220)}`)
+        }
+      }
+      const weekAgo = new Date(Date.now() - 7 * 24 * 3600_000).toISOString()
+      const { data: reacts } = await supabaseAdmin.from('reaction_actions')
+        .select('emoji').eq('user_id', Number(link.chat_id)).gte('created_at', weekAgo).limit(60)
+      if (reacts?.length) {
+        const counts = new Map<string, number>()
+        for (const r of reacts) counts.set(String(r.emoji), (counts.get(String(r.emoji)) ?? 0) + 1)
+        const summary = [...counts.entries()].map(([e, n]) => `${e} x${n}`).join(', ')
+        lines.push(`Their reaction signals this week: ${summary}. What they heart, they want to keep; fire means more like this; a thumbs down means too hard, so step down.`)
+      }
+      return lines.join('\n')
+    }
+
+    const tutorDraft = async (messages: Array<{ role: string; content: string }>): Promise<string | null> => {
+      const key = Deno.env.get('OPENROUTER_API_KEY') ?? ''
+      if (!key) return null
+      for (const model of genModels()) {
+        const ctrl = new AbortController()
+        const timer = setTimeout(() => ctrl.abort(), 25000)
+        try {
+          const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+            method: 'POST',
+            signal: ctrl.signal,
+            headers: {
+              'Authorization': `Bearer ${key}`,
+              'Content-Type': 'application/json',
+              'HTTP-Referer': Deno.env.get('APP_URL') ?? 'https://yonde.app',
+              'X-Title': 'Yonde',
+            },
+            body: JSON.stringify({ model, messages, temperature: 0.6, max_tokens: 700 }),
+          })
+          clearTimeout(timer)
+          if (!res.ok) continue
+          const data = await res.json().catch(() => null)
+          const { text } = extractContent(data)
+          if (text) return text.trim()
+        } catch { clearTimeout(timer) }
+      }
+      return null
+    }
+
+    // One tutor turn. Returns false when no model answered,
+    // so the caller can fall back to the old context reply.
+    const koeTutorTurn = async (
+      chatId: number,
+      link: { user_id: string; chat_id: number | string; declared_band?: string | null; declared_at?: string | null },
+      userText: string,
+    ): Promise<boolean> => {
+      const row = await loadState(link.user_id)
+      const state = (row?.state ?? {}) as Record<string, unknown>
+      const context = await tutorContextBot(link, state)
+      const history = Array.isArray(state.tutorHistory)
+        ? (state.tutorHistory as Array<{ r: string; t: string }>).filter((h) => h && typeof h.t === 'string').slice(-8)
+        : []
+      const messages = [
+        { role: 'system', content: context ? `${TUTOR_PERSONA}\n\nLearner context:\n${context}` : TUTOR_PERSONA },
+        ...history.map((h) => ({ role: h.r === 'a' ? 'assistant' : 'user', content: h.t })),
+        { role: 'user', content: userText },
+      ]
+      const answer = await tutorDraft(messages)
+      if (!answer) return false
+      const callName = state.callName as { name?: string } | undefined
+      let finalText = answer
+      if (!callName?.name && state.tutorNameAsked !== true) {
+        // Asked once, ever (the bot never nags): the flag
+        // rides the state document, and an unanswered ask
+        // simply stays open for a later short reply.
+        finalText = `${answer}\n\nAnd one thing before we go further: how should I call you?`
+        state.tutorAwaitingName = true
+        state.tutorNameAsked = true
+      }
+      const sent = await sendMessage(botToken, chatId, esc(finalText), { reply_markup: tutorKeyboard() }) as { result?: { message_id?: number } } | null
+      const mid = sent?.result?.message_id
+      if (mid) await recordReactionTarget(chatId, mid, 'tutor', 'koe', link.user_id)
+      state.tutorHistory = [...history, { r: 'u', t: userText }, { r: 'a', t: answer }].slice(-8)
+      await saveStateDoc(link.user_id, state)
+      return true
+    }
+
+    // Free text and /koe share this door: the name capture
+    // runs first (an awaited short reply, or 'call me X' at
+    // any time), then the tutor turn itself.
+    const handleTutorText = async (
+      chatId: number,
+      link: { user_id: string; chat_id: number | string; declared_band?: string | null; declared_at?: string | null },
+      text: string,
+    ): Promise<boolean> => {
+      const row = await loadState(link.user_id)
+      const state = (row?.state ?? {}) as Record<string, unknown>
+      const captured = tutorNameFromText(text, state.tutorAwaitingName === true)
+      if (captured) {
+        state.callName = { name: captured, at: new Date().toISOString() }
+        delete state.tutorAwaitingName
+        await saveStateDoc(link.user_id, state)
+        await sendMessage(botToken, chatId, esc(`${captured}. I like it, ${captured}. Now, what shall we work on?`), { reply_markup: tutorKeyboard() })
+        return true
+      }
+      return koeTutorTurn(chatId, link, text)
+    }
+
+    const handleTutorCallback = async (cb: Record<string, unknown>) => {
+      const chat = (cb.message as Record<string, unknown> | undefined)?.chat as Record<string, unknown> | undefined
+      const chatId = Number(chat?.id ?? 0)
+      if (cb.id) await tg(botToken, 'answerCallbackQuery', { callback_query_id: String(cb.id), text: '' }).catch(() => null)
+      if (!chatId) return
+      const data = String(cb.data ?? '')
+      const link = await linkByChat(chatId)
+      if (!link) return
+      if (data === 'tutor:passage') {
+        await handleRead(chatId, { interactive: true })
+      } else if (data === 'tutor:card') {
+        const { data: rows } = await supabaseAdmin.from('kanji_cards')
+          .select('user_id, kanji, sends, first_seen_at')
+          .eq('user_id', link.user_id)
+          .lt('sends', CARD_ECHO_HOURS.length)
+          .order('next_due_at', { ascending: true }).limit(1)
+        const row = (rows?.[0] ?? null) as CardRow | null
+        if (row) {
+          const status = await startCardQuiz(chatId, [row], '', true)
+          if (status === 'queued') {
+            await sendMessage(botToken, chatId, 'Drawing your next card now. It arrives here in a few seconds.')
+          }
+        } else {
+          await sendMessage(botToken, chatId, 'No cards are waiting right now. New ones join your deck as passages introduce new kanji.')
+        }
+      } else if (data === 'tutor:listen') {
+        const lang = await langForLink(link)
+        const existing = await ambientSessionByChat(chatId)
+        const day = ambientDay()
+        if (existing && existing.day === day && existing.card_message_id) {
+          await sendMessage(botToken, chatId, bt(lang, 'ambient.alreadyOpen'))
+          return
+        }
+        await supabaseAdmin.from('ambient_sessions')
+          .upsert({ chat_id: chatId, user_id: link.user_id, card_message_id: null, day, opened_at: new Date().toISOString() }, { onConflict: 'chat_id' })
+        const fresh = await ambientSessionByChat(chatId)
+        if (fresh) await refreshAmbientCard(chatId, fresh, link, lang)
+        await logEvent(link.user_id, 'ambient_session_opened', { day, via: 'tutor' })
+      }
+    }
+
     const handleReaction = async (mr: Record<string, unknown>) => {
       const chat = (mr.chat ?? {}) as Record<string, unknown>
       const chatId = Number(chat.id ?? 0)
@@ -4459,6 +4678,26 @@ serve(async (req: Request) => {
               await logEvent(reactorId, 'passage_completed', {
                 passageId: target.ref, via: 'reaction', emoji,
               })
+            }
+            continue
+          }
+
+          if (target.kind === 'tutor') {
+            // A reaction on one of Koe's answers is a
+            // follow-up turn (issue #86): explain simpler,
+            // more like this, or that missed, put
+            // differently. The score emojis were already
+            // handled above; 👍 is a light mark here too.
+            if (reactorId && ['🤔', '🔥', '👎'].includes(emoji)) {
+              const link = await linkByChat(chatId)
+              if (link) {
+                const instruction = emoji === '🤔'
+                  ? '[The learner reacted with a thinking face to your last answer] Explain the same thing again, more simply, with one concrete example. Keep it short.'
+                  : emoji === '🔥'
+                    ? '[The learner reacted with fire to your last answer] More like that: give another example and one more short practice item in the same vein.'
+                    : '[The learner reacted with a thumbs down to your last answer] That answer missed. Answer their last question again, differently and more concretely, and keep it short.'
+                await koeTutorTurn(chatId, link as { user_id: string; chat_id: number | string; declared_band?: string | null; declared_at?: string | null }, instruction)
+              }
             }
             continue
           }
@@ -5165,6 +5404,8 @@ serve(async (req: Request) => {
         try { await handleFeedback(cb) } catch (err) { console.error('reader-bot: feedback failed', err) }
       } else if (String(cb.data ?? '').startsWith('gans:') || String(cb.data ?? '').startsWith('greveal:')) {
         try { await handleGroupCallback(cb) } catch (err) { console.error('reader-bot: group callback failed', err) }
+      } else if (String(cb.data ?? '').startsWith('tutor:')) {
+        try { await handleTutorCallback(cb) } catch (err) { console.error('reader-bot: tutor callback failed', err) }
       } else if (String(cb.data ?? '').startsWith('card')) {
         try { await handleCardCallback(cb) } catch (err) { console.error('reader-bot: card callback failed', err) }
       } else if (cb.id) {
@@ -5535,6 +5776,27 @@ serve(async (req: Request) => {
             ? bt(unlinkLang, 'unlink.done')
             : bt('en', 'unlink.notLinked'),
         )
+      } else if (cmd === '/koe') {
+        // Koe's own door (issue #86): the tutor, greeted by
+        // name when she has one, asking when she does not.
+        const koeLink = await linkByChat(chatId)
+        if (!koeLink) {
+          await sendMessage(botToken, chatId, bt(telegramLang(), 'link.explainer'))
+        } else {
+          const row = await loadState(koeLink.user_id)
+          const state = (row?.state ?? {}) as Record<string, unknown>
+          const callName = state.callName as { name?: string } | undefined
+          if (callName?.name) {
+            await sendMessage(botToken, chatId, esc(`Hi, ${callName.name}. Koe here. Ask me anything about your Japanese, and I will pitch it to what your fleet knows about you.`), { reply_markup: tutorKeyboard() })
+          } else if (state.tutorNameAsked === true) {
+            await sendMessage(botToken, chatId, 'Koe here. Ask me anything about your Japanese. And my question still stands, whenever you like: how should I call you?', { reply_markup: tutorKeyboard() })
+          } else {
+            state.tutorAwaitingName = true
+            state.tutorNameAsked = true
+            await saveStateDoc(koeLink.user_id, state)
+            await sendMessage(botToken, chatId, 'Koe here, your Sensei. Before anything else: how should I call you?', { reply_markup: tutorKeyboard() })
+          }
+        }
       } else if (cmd === '/help') {
         const helpLink = await linkByChat(chatId)
         const helpLang = await langForLink(helpLink)
@@ -5582,6 +5844,8 @@ serve(async (req: Request) => {
             return resolveCardQuestion(chatId, freeLink.user_id, quiz, text)
           })()) {
           // graded; the verdict and next question are sent
+        } else if (await handleTutorText(chatId, freeLink, text)) {
+          // Koe answered; her message carries the doors.
         } else {
           const freeLang = await langForUser(freeLink.user_id)
           await sendMessage(botToken, chatId, bt(freeLang, 'chat.contextReply'), { reply_markup: continuationKeyboard(freeLang) })

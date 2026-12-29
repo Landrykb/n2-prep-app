@@ -69,6 +69,7 @@ Deno.serve(async (req) => {
     commands: [
       { command: 'read', description: 'Send me a passage at my level' },
       { command: 'card', description: 'Next kanji card: read it, tap the reading' },
+      { command: 'koe', description: 'Talk with Koe, your Sensei' },
       { command: 'quiz', description: 'Start a kanji round: one kanji, tap the reading' },
       { command: 'score', description: 'The reaction and quiz board' },
       { command: 'jlpt', description: 'Days left to the JLPT' },
