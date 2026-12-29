@@ -246,6 +246,7 @@ export function mergeLearnerState(local, other) {
     diagnosisHistory: mergeDiagnosisHistory(L.diagnosisHistory, O.diagnosisHistory),
     promise: pickDoc(L.promise, O.promise, (d) => d.at),
     declaredLevel: pickDoc(L.declaredLevel, O.declaredLevel, (d) => d.at),
+    callName: pickDoc(L.callName, O.callName, (d) => d.at),
     language: pickDoc(L.language, O.language, (d) => d.at),
     voiceCast: pickDoc(L.voiceCast, O.voiceCast, (d) => d.at),
     encounters: mergeEncounters(L.encounters, O.encounters),

@@ -144,3 +144,25 @@ export function executeTutorAction(action) {
   } catch { /* an action that fails leaves the chat untouched */ }
   return { ok: false }
 }
+
+/** The name conversation (issue #85): pull a call name out
+ *  of a chat message, deterministically. Explicit forms
+ *  work any time ('call me X', 'my name is X', 'change my
+ *  name to X'); while Koe is awaiting the answer to her
+ *  name question, a short plain reply IS the answer.
+ *  Anything longer, questioning or sentence-like is a
+ *  message, not a name, and returns null. */
+export function nameFromMessage(text, awaiting = false) {
+  const src = String(text || '').trim()
+  if (!src || src.includes('\n')) return null
+  const clean = (raw) => {
+    const name = raw.trim().replace(/[。.!！]+$/, '').trim().slice(0, 40)
+    return name && !/[?？]/.test(name) ? name : null
+  }
+  const explicit = src.match(/^(?:please\s+)?call me\s+(.+)$/i)
+    || src.match(/^my name is\s+(.+)$/i)
+    || src.match(/^(?:change|set) my name to\s+(.+)$/i)
+  if (explicit) return clean(explicit[1])
+  if (awaiting && src.length <= 40 && src.split(/\s+/).length <= 4 && !/[?？]/.test(src)) return clean(src)
+  return null
+}
