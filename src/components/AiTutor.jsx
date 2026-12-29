@@ -8,7 +8,9 @@ import { loadQueue } from '../lib/queue.js'
 import RichText from './RichText.jsx'
 import TtsButton from './TtsButton.jsx'
 import Mascot from './Mascot.jsx'
-import { validateTutorActions, executeTutorAction, tutorActionLabel, tutorActionDoneLabel } from '../lib/tutorActions.js'
+import { validateTutorActions, executeTutorAction, tutorActionLabel, tutorActionDoneLabel, nameFromMessage } from '../lib/tutorActions.js'
+import { loadCallName, saveCallName } from '../lib/learnerState.js'
+import { loadCallHistory } from '../lib/calls.js'
 import { Send, Loader2, RotateCcw, Copy, Check, Flag } from 'lucide-react'
 
 // Fleet coherence (Landry, 2026-11-08): four doors, not ten —
@@ -23,10 +25,12 @@ function quickActions(level) {
   ]
 }
 
-function tutorGreeting(level) {
-  const base = 'Hi, I am Koe, your Sensei. I can see what your fleet has been learning about you, so my answers are pitched to your real weak points. Ask me anything, and when something is worth keeping or doing, I will put the button right here for you.'
+function tutorGreeting(level, callName) {
   const pitch = level ? ` Your last diagnosis put you around ${level}.` : ''
-  return `${base}${pitch}`
+  if (callName) {
+    return `Hi, ${callName}. I am Koe, your Sensei. I can see what your fleet has been learning about you, so my answers are pitched to your real weak points.${pitch} Ask me anything, and when something is worth keeping or doing, I will put the button right here for you.`
+  }
+  return `Hi, I am Koe, your Sensei. I can see what your fleet has been learning about you, so my answers are pitched to your real weak points.${pitch} First, how should I call you?`
 }
 
 // The fleet, inside the tutor (issue #83): each member's
@@ -69,11 +73,26 @@ function tutorContext() {
       const due = queue.filter((i) => i.fsrs?.due && new Date(i.fsrs.due).getTime() <= now).length
       lines.push(`Review queue: ${queue.length} cards, ${due} due now.`)
     }
+    const callName = loadCallName()
+    if (callName?.name) {
+      lines.push(`The learner's name is ${callName.name}. Address them by it, naturally, the way a sensei who knows them would.`)
+    }
+    const history = loadCallHistory()
+    const lastCall = Array.isArray(history) ? history[0] : null
+    if (lastCall?.at) {
+      const day = String(lastCall.at).slice(0, 10)
+      const outcome = lastCall.status || lastCall.kind || 'kept'
+      lines.push(`Last Yobidashi call: ${day} (${outcome}).`)
+    }
     return lines.join('\n')
   } catch { return '' }
 }
 export default function AiTutor({ context = '', compact = false, onNavigate = null }) {
   const level = (() => { try { return loadDiagnosis()?.jlptEstimate || null } catch { return null } })()
+  const [callName, setCallName] = useState(() => { try { return loadCallName()?.name || '' } catch { return '' } })
+  const [awaitingName, setAwaitingName] = useState(() => !callName)
+  const [editingName, setEditingName] = useState(false)
+  const [nameDraft, setNameDraft] = useState('')
   const QUICK_ACTIONS = quickActions(level)
   const { isSupabaseConfigured } = useAuth()
   const [reported, setReported] = useState({})
@@ -102,7 +121,7 @@ export default function AiTutor({ context = '', compact = false, onNavigate = nu
     } catch {}
     return [{
       role: 'assistant',
-      content: tutorGreeting(level),
+      content: tutorGreeting(level, callName),
       pending: false,
     }]
   })
@@ -153,6 +172,22 @@ export default function AiTutor({ context = '', compact = false, onNavigate = nu
     text = text.trim()
     if (!text || loading) return
     if (!resend) setInput('')
+
+    if (!resend) {
+      const captured = nameFromMessage(text, awaitingName)
+      if (captured) {
+        saveCallName(captured)
+        setCallName(captured)
+        setAwaitingName(false)
+        setMessages((m) => [...m,
+          { role: 'user', content: text, pending: false },
+          { role: 'assistant', content: `${captured}. I like it, ${captured}. Now, what shall we work on?`, pending: false },
+        ])
+        setTimeout(scrollToBottom, 50)
+        return
+      }
+      if (awaitingName) setAwaitingName(false)
+    }
 
     if (!resend) {
       setMessages((m) => [...m, { role: 'user', content: text, mode, pending: false }])
@@ -274,6 +309,48 @@ export default function AiTutor({ context = '', compact = false, onNavigate = nu
             {door.label}
           </button>
         ))}
+      </div>
+
+      <div className="flex items-center gap-2 text-xs text-slate-400">
+        {editingName ? (
+          <>
+            <span>Koe calls you</span>
+            <input
+              value={nameDraft}
+              onChange={(e) => setNameDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  const clean = nameDraft.trim().slice(0, 40)
+                  if (clean) { saveCallName(clean); setCallName(clean); setAwaitingName(false) }
+                  setEditingName(false)
+                }
+                if (e.key === 'Escape') setEditingName(false)
+              }}
+              autoFocus
+              className="w-36 rounded-lg bg-bun-900 border border-bun-600/40 px-2 py-1 text-slate-100 focus:border-[#FF6B57] focus:outline-none"
+            />
+            <button
+              onClick={() => {
+                const clean = nameDraft.trim().slice(0, 40)
+                if (clean) { saveCallName(clean); setCallName(clean); setAwaitingName(false) }
+                setEditingName(false)
+              }}
+              className="px-2 py-1 rounded-lg bg-[#FF6B57] text-white font-medium"
+            >
+              Save
+            </button>
+          </>
+        ) : (
+          <>
+            <span>{callName ? `Koe calls you ${callName}` : 'Koe does not know your name yet'}</span>
+            <button
+              onClick={() => { setNameDraft(callName); setEditingName(true) }}
+              className="underline decoration-dotted underline-offset-2 hover:text-white"
+            >
+              {callName ? 'Change' : 'Tell her'}
+            </button>
+          </>
+        )}
       </div>
 
       <div className="flex flex-wrap gap-2">

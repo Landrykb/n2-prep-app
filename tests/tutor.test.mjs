@@ -97,4 +97,42 @@ check('labels name the thing the tap will do', () => {
   assert.match(lib.tutorActionLabel({ type: 'make_passage' }), /Tsuku/)
 })
 
+
+// The name conversation (issue #85): capture rules and the
+// shared slice the name rides on.
+const ls = await import('../src/lib/learnerState.js')
+const sm = await import('../src/lib/stateMerge.js')
+
+check('name capture: explicit forms work any time', () => {
+  assert.equal(lib.nameFromMessage('call me Landry', false), 'Landry')
+  assert.equal(lib.nameFromMessage('My name is Aya', false), 'Aya')
+  assert.equal(lib.nameFromMessage('change my name to Ken', false), 'Ken')
+})
+
+check('name capture: an awaited short reply is the name', () => {
+  assert.equal(lib.nameFromMessage('Landry', true), 'Landry')
+  assert.equal(lib.nameFromMessage('Landry Kassa', true), 'Landry Kassa')
+})
+
+check('name capture: real messages are not names', () => {
+  assert.equal(lib.nameFromMessage('What does 証明 mean?', true), null)
+  assert.equal(lib.nameFromMessage('Please explain the difference between は and が in detail', true), null)
+  assert.equal(lib.nameFromMessage('Quiz me on N2 grammar please', false), null)
+  assert.equal(lib.nameFromMessage('', true), null)
+})
+
+check('call name slice: save, load, collect', () => {
+  ls.saveCallName('  Landry  ')
+  assert.equal(ls.loadCallName().name, 'Landry')
+  assert.equal(ls.collectLearnerState().callName.name, 'Landry')
+  assert.equal(ls.saveCallName('   ').name, 'Landry') // empty never erases
+})
+
+check('call name merge: the newer name wins', () => {
+  const older = { callName: { name: 'Old', at: '2026-12-01T00:00:00.000Z' } }
+  const newer = { callName: { name: 'New', at: '2026-12-30T00:00:00.000Z' } }
+  assert.equal(sm.mergeLearnerState(older, newer).callName.name, 'New')
+  assert.equal(sm.mergeLearnerState(newer, older).callName.name, 'New')
+})
+
 console.log(`tutor.test: ${passed} checks passed`)

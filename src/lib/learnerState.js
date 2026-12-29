@@ -3,7 +3,7 @@
 // cloud sync (stateSync.js) in the same shape the merge logic
 // (stateMerge.js) consumes:
 //
-//   { queue, profile, diagnosis, diagnosisHistory, promise, declaredLevel, encounters, language, modeSpells, plan, session, callHistory }
+//   { queue, profile, diagnosis, diagnosisHistory, promise, declaredLevel, callName, encounters, language, modeSpells, plan, session, callHistory }
 //
 // Local storage stays the offline source of truth; this module only
 // reads/writes the existing keys. Diagnosis history writes go through
@@ -96,6 +96,37 @@ export function saveDeclaredLevel(band) {
 // follows the account to every device; the localStorage key doubles
 // as the instant-boot mirror the LanguageProvider reads first.
 // No stored choice → null → the UI is English, exactly as before.
+// The call name (owner, 2026-12-30, issue #85): what Koe
+// calls the learner. { name, at } on the same single-
+// document contract as declaredLevel and language: asked
+// once by the tutor (in the app or on Telegram), synced
+// with the account, changeable any time, and read by every
+// surface that speaks to the learner. It is a form of
+// address, never a measurement: the Twin does not learn
+// from it.
+export const CALL_NAME_KEY = 'jpn:callname:v1'
+
+export function loadCallName() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(CALL_NAME_KEY) || 'null')
+    return parsed && typeof parsed.name === 'string' && parsed.name.trim() ? parsed : null
+  } catch { return null }
+}
+
+/** Record the call name (trimmed, capped) and notify the
+ *  save-event bus so the name follows the account. An empty
+ *  name records nothing. */
+export function saveCallName(name) {
+  const clean = typeof name === 'string' ? name.trim().slice(0, 40) : ''
+  if (!clean) return loadCallName()
+  const record = { name: clean, at: new Date().toISOString() }
+  try {
+    localStorage.setItem(CALL_NAME_KEY, JSON.stringify(record))
+    emitLearnerStateSaved()
+  } catch { /* storage unavailable: the name simply stays unset */ }
+  return record
+}
+
 export const LANGUAGE_IDS = ['en', 'fr', 'ja']
 
 export function loadLanguage() {
@@ -125,6 +156,7 @@ export function collectLearnerState() {
     diagnosisHistory: loadDiagnosisHistory(),
     promise: loadPromise(),
     declaredLevel: loadDeclaredLevel(),
+    callName: loadCallName(),
     // Fit v2 (amendment #10): words genuinely met outside the queue
     // (encounters.js) — the server-side fit reads them from this
     // same document and grants them full proven credit.
@@ -155,6 +187,7 @@ const SLICE_KEYS = [
   ['diagnosisHistory', DIAGNOSIS_HISTORY_KEY],
   ['promise', PROMISE_KEY],
   ['declaredLevel', DECLARED_LEVEL_KEY],
+  ['callName', CALL_NAME_KEY],
   ['encounters', ENCOUNTERS_KEY],
   ['language', LANGUAGE_KEY],
   ['voiceCast', VOICE_CAST_KEY],
