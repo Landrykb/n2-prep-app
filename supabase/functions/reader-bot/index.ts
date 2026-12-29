@@ -302,6 +302,34 @@ function genModels(): string[] {
   return [...new Set(chain)]
 }
 
+// Model availability (owner, 2026-12-30: "always use
+// actually available models"): the preferred chain is
+// filtered against OpenRouter's live catalogue, cached
+// ten minutes per instance, so a removed model is never
+// called. If the catalogue itself is unreachable, the
+// preferred chain is used as-is: the check can never
+// become the failure it prevents.
+let modelCatalogueCache: { at: number; ids: Set<string> } | null = null
+async function liveModels(preferred: string[]): Promise<string[]> {
+  try {
+    if (!modelCatalogueCache || Date.now() - modelCatalogueCache.at > 600_000) {
+      const res = await fetch('https://openrouter.ai/api/v1/models')
+      if (res.ok) {
+        const data = await res.json().catch(() => null) as { data?: Array<{ id?: string }> } | null
+        const ids = new Set<string>((data?.data ?? []).map((m) => String(m?.id ?? '')).filter(Boolean))
+        if (ids.size) modelCatalogueCache = { at: Date.now(), ids }
+      }
+    }
+  } catch { /* catalogue unreachable: the preferred chain stands */ }
+  if (!modelCatalogueCache) return preferred
+  const live = preferred.filter((m) => modelCatalogueCache!.ids.has(m))
+  return live.length ? live : preferred
+}
+
+async function genModelsLive(): Promise<string[]> {
+  return liveModels(genModels())
+}
+
 // Pull the passage text out of a chat-completions response,
 // tolerantly: plain string content (the classic shape),
 // content as an array of parts (several free providers),
@@ -696,19 +724,13 @@ serve(async (req: Request) => {
           if (!names.includes('card') || !names.includes('jlpt') || !names.includes('koe')) {
             await tg(botToken, 'setMyCommands', {
               commands: [
+                { command: 'koe', description: 'Talk with Koe, your Sensei' },
                 { command: 'read', description: 'Send me a passage at my level' },
                 { command: 'card', description: 'Next kanji card: read it, tap the reading' },
-                { command: 'koe', description: 'Talk with Koe, your Sensei' },
-                { command: 'quiz', description: 'Start a kanji round: one kanji, tap the reading' },
-                { command: 'score', description: 'The reaction and quiz board' },
-                { command: 'jlpt', description: 'Days left to the JLPT' },
-                { command: 'app', description: 'Open Yonde: sessions, checkup, calls' },
-                { command: 'level', description: 'Tell Hori your level (one tap)' },
                 { command: 'listen', description: 'Heard Words: I keep only the words you hear' },
                 { command: 'stop', description: 'Stop listening (Heard Words session)' },
-                { command: 'start', description: 'Link this chat to your Yonde account' },
-                { command: 'unlink', description: 'Disconnect this chat from Yonde' },
-                { command: 'yonde', description: 'Show the briefing: commands and reactions' },
+                { command: 'level', description: 'Tell Hori your level (one tap)' },
+                { command: 'app', description: 'Open Yonde: sessions, checkup, calls' },
                 { command: 'help', description: 'What I can do' },
               ],
             })
@@ -927,7 +949,7 @@ serve(async (req: Request) => {
       const topic = topicFor(state, link.user_id)
       const targets = await heardTargets(link.user_id, known)
       const chars = GEN_LENGTH_BY_BAND[band] ?? 200
-      const models = genModels()
+      const models = await genModelsLive()
       // Rotate the starting model per serve (2026-11-10):
       // when one provider's free pool is in a 429 storm, the
       // next serve knocks on a different door first instead
@@ -3989,7 +4011,39 @@ serve(async (req: Request) => {
       const { data: starterLink } = await supabaseAdmin.from('telegram_links')
         .select('user_id').eq('chat_id', starterId).maybeSingle()
       let kanji = forcedKanji
-      if (starterLink?.user_id) {
+      if (!kanji && chatId < 0) {
+        // Group alignment (issue #91): a round in a group
+        // serves the GROUP, not the starter. The kanji is
+        // the most overdue due card, at the group's shared
+        // level, across every linked member; sound-family
+        // holders first, as below. Any failure here falls
+        // through to the starter's deck, unchanged.
+        try {
+          const picture = await groupSharedPicture(chatId)
+          if (picture.shared) {
+            const candidates: Array<{ kanji: string; due: string }> = []
+            for (const m of picture.members) {
+              if (!m.linked || !m.userId || m.band !== picture.shared) continue
+              const { data: due } = await supabaseAdmin.from('kanji_cards')
+                .select('kanji, next_due_at').eq('user_id', m.userId)
+                .lt('sends', CARD_ECHO_HOURS.length)
+                .order('next_due_at', { ascending: true }).limit(12)
+              for (const row of due ?? []) {
+                const r = row as Record<string, unknown>
+                candidates.push({ kanji: String(r.kanji), due: String(r.next_due_at ?? '') })
+              }
+            }
+            candidates.sort((a, b) => a.due.localeCompare(b.due))
+            for (const c of candidates) {
+              if (await soundKeyFor(c.kanji)) { kanji = c.kanji; break }
+            }
+            if (!kanji && candidates.length) kanji = candidates[0].kanji
+          }
+        } catch (err) {
+          console.error('reader-bot: group alignment failed, starter deck serves', err)
+        }
+      }
+      if (!kanji && starterLink?.user_id) {
         const { data: due } = await supabaseAdmin.from('kanji_cards')
           .select('kanji').eq('user_id', starterLink.user_id)
           .order('next_due_at', { ascending: true }).limit(12)
@@ -4417,7 +4471,7 @@ serve(async (req: Request) => {
     const tutorDraft = async (messages: Array<{ role: string; content: string }>): Promise<string | null> => {
       const key = Deno.env.get('OPENROUTER_API_KEY') ?? ''
       if (!key) return null
-      for (const model of genModels()) {
+      for (const model of await genModelsLive()) {
         const ctrl = new AbortController()
         const timer = setTimeout(() => ctrl.abort(), 25000)
         try {
@@ -4507,6 +4561,11 @@ serve(async (req: Request) => {
       if (cb.id) await tg(botToken, 'answerCallbackQuery', { callback_query_id: String(cb.id), text: '' }).catch(() => null)
       if (!chatId) return
       const data = String(cb.data ?? '')
+      if (data === 'tutor:ground') {
+        const from = (cb.from ?? {}) as Record<string, unknown>
+        await startGroupRound(chatId, from)
+        return
+      }
       const link = await linkByChat(chatId)
       if (!link) return
       if (data === 'tutor:passage') {
@@ -4539,6 +4598,125 @@ serve(async (req: Request) => {
         const fresh = await ambientSessionByChat(chatId)
         if (fresh) await refreshAmbientCard(chatId, fresh, link, lang)
         await logEvent(link.user_id, 'ambient_session_opened', { day, via: 'tutor' })
+      }
+    }
+
+
+    // ---------- Koe in groups (issue #91) ----------
+    // One picture of everyone: members are the telegram
+    // ids this group has seen score or react (the coach's
+    // own membership rule); linked members are visible
+    // (name, level and basis, coach stage), the rest are
+    // honestly board scores only. The shared level is the
+    // band the most linked members sit on, ties going to
+    // the lower band, so what the group is served leaves
+    // nobody behind.
+    const GROUP_PERSONA = [
+      'You are Koe, the Sensei of Yonde, speaking to a Japanese study group in a Telegram group chat. You hold a picture of every member (context below): their name, their level and how it was earned, and what their work says they are ready for.',
+      'Plain text only, no markdown. Warm, brief, two or three short paragraphs at most. Address members by name. Pitch to the shared level: name what the group practices together, and one thing the stronger members can do to lift the others. One question at a time. Never recite the context back as a list; the facts travel with your message separately.',
+    ].join('\n')
+
+    type GroupMember = {
+      tgId: number; name: string; linked: boolean; userId: string | null
+      band: string | null; bandSource: string | null; stage: string | null
+    }
+
+    const groupSharedPicture = async (chatId: number): Promise<{ members: GroupMember[]; shared: string | null }> => {
+      const memberIds = new Set<number>()
+      const nameById = new Map<number, string>()
+      const { data: scoreRows } = await supabaseAdmin.from('group_scores')
+        .select('user_id, display_name').eq('chat_id', chatId)
+      for (const r of scoreRows ?? []) {
+        const row = r as Record<string, unknown>
+        memberIds.add(Number(row.user_id))
+        if (row.display_name) nameById.set(Number(row.user_id), String(row.display_name))
+      }
+      const { data: reactRows } = await supabaseAdmin.from('reaction_actions')
+        .select('user_id').eq('chat_id', chatId)
+      for (const r of reactRows ?? []) memberIds.add(Number((r as Record<string, unknown>).user_id))
+      const members: GroupMember[] = []
+      for (const tgId of memberIds) {
+        const link = await linkByChat(tgId) as { user_id: string; username?: string | null; declared_band?: string | null; declared_at?: string | null } | null
+        if (!link) {
+          members.push({ tgId, name: nameById.get(tgId) || 'A member', linked: false, userId: null, band: null, bandSource: null, stage: null })
+          continue
+        }
+        const row = await loadState(link.user_id)
+        const state = (row?.state ?? {}) as Record<string, unknown>
+        const { band, bandSource } = knownFor(state, declaredOf(link))
+        const callName = (state.callName as { name?: string } | undefined)?.name ?? null
+        let stage: string | null = null
+        try {
+          const verdict = await judgeMember(link as unknown as Record<string, unknown>)
+          stage = verdict.stage || null
+        } catch { /* the stage is a bonus, never a gate */ }
+        members.push({
+          tgId,
+          name: callName || nameById.get(tgId) || (link.username ? `@${link.username}` : 'A member'),
+          linked: true, userId: link.user_id, band, bandSource, stage,
+        })
+      }
+      const counts = new Map<string, number>()
+      for (const m of members) if (m.band) counts.set(m.band, (counts.get(m.band) ?? 0) + 1)
+      let shared: string | null = null
+      if (counts.size) {
+        shared = [...counts.entries()]
+          .sort((a, b) => (b[1] - a[1]) || (BANDS.indexOf(a[0]) - BANDS.indexOf(b[0])))[0][0]
+      }
+      return { members, shared }
+    }
+
+    const groupFactLines = (picture: { members: GroupMember[]; shared: string | null }): string[] => {
+      const lines: string[] = []
+      for (const m of picture.members) {
+        if (!m.linked) {
+          lines.push(`${m.name}: on the board, not linked yet, so their level is theirs to share.`)
+        } else {
+          const level = m.band ? `${m.band} (${m.bandSource === 'diagnosis' ? 'checkup' : 'declared'})` : 'no level yet'
+          const stageLine = m.stage === 'mock' ? ' The work says ready for a first mock.'
+            : m.stage === 'full' ? ' Passed a mock; a full paper is next.'
+            : m.stage === 'proof' ? ' Has passed a full sealed paper.'
+            : ''
+          lines.push(`${m.name}: ${level}.${stageLine}`)
+        }
+      }
+      if (picture.shared) {
+        lines.push(`Shared level: ${picture.shared}. Rounds here draw from that shelf, so nobody is left behind.`)
+      }
+      return lines
+    }
+
+    const handleGroupKoeBrief = async (chatId: number) => {
+      const picture = await groupSharedPicture(chatId)
+      const facts = groupFactLines(picture)
+      if (!facts.length) {
+        await sendMessage(botToken, chatId, 'Koe here. I cannot see anyone yet: play a round or react to a card, and link your accounts in a private chat with me, and I will hold the whole group\'s picture.')
+        return
+      }
+      const context = facts.join('\n')
+      const koeLine = await tutorDraft([
+        { role: 'system', content: `${GROUP_PERSONA}\n\nGroup picture:\n${context}` },
+        { role: 'user', content: 'Give the group its brief: where everyone stands, what we practice together at our shared level, and the one next step you recommend.' },
+      ])
+      const head = '<b>The group, as I see it</b>'
+      const body = facts.map((f) => esc(f)).join('\n')
+      const text = koeLine ? `${head}\n${body}\n\n${esc(koeLine)}` : `${head}\n${body}`
+      await sendMessage(botToken, chatId, text, {
+        reply_markup: { inline_keyboard: [[{ text: 'Start a round at our level', callback_data: 'tutor:ground' }]] },
+      })
+    }
+
+    const handleGroupKoeText = async (chatId: number, askerName: string, question: string, messageId: number) => {
+      const picture = await groupSharedPicture(chatId)
+      const facts = groupFactLines(picture)
+      const answer = await tutorDraft([
+        { role: 'system', content: `${GROUP_PERSONA}\n\nGroup picture:\n${facts.join('\n') || 'No member picture yet.'}` },
+        { role: 'user', content: `${askerName} asks the group: ${question}` },
+      ])
+      if (answer) {
+        await sendMessage(botToken, chatId, esc(answer), messageId ? { reply_parameters: { message_id: messageId } } : {})
+      } else if (facts.length) {
+        await sendMessage(botToken, chatId, `<b>The group, as I see it</b>\n${facts.map((f) => esc(f)).join('\n')}`)
       }
     }
 
@@ -5426,6 +5604,12 @@ serve(async (req: Request) => {
       try {
         if (gCmd === '/card' || gCmd === '/quiz') {
           await startGroupRound(Number(chat.id), from)
+        } else if (gCmd === '/koe') {
+          await handleGroupKoeBrief(Number(chat.id))
+        } else if (/^koe\b/i.test(gText)) {
+          const question = gText.replace(/^koe[\s,:]*/i, '') || 'How is our group doing?'
+          const asker = String(from.first_name ?? 'A member')
+          await handleGroupKoeText(Number(chat.id), asker, question, Number(msg.message_id ?? 0))
         } else if (gCmd === '/score') {
           await sendMessage(botToken, Number(chat.id), await groupScoreboard(Number(chat.id)))
         } else if (gCmd === '/jlpt') {

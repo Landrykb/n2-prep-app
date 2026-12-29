@@ -9,6 +9,63 @@ const corsHeaders = {
 
 const OPENROUTER_BASE = 'https://openrouter.ai/api/v1'
 
+// Model availability (owner, 2026-12-30: "always use
+// actually available models"). Preferred chains are
+// filtered against OpenRouter's live catalogue, cached
+// ten minutes per instance: a model the provider has
+// removed is never called. If the catalogue itself is
+// unreachable, the preferred chain is used as-is, so the
+// check can never become the failure it prevents. This
+// exists because liquid/lfm-2.5-embedding-350m:free was
+// removed from the catalogue and, wired as a gate, took
+// every tutor answer down with it.
+let modelCatalogueCache: { at: number; ids: Set<string> } | null = null
+async function liveModels(preferred: string[]): Promise<string[]> {
+  try {
+    if (!modelCatalogueCache || Date.now() - modelCatalogueCache.at > 600_000) {
+      const res = await fetch(`${OPENROUTER_BASE}/models`)
+      if (res.ok) {
+        const data = await res.json().catch(() => null)
+        const ids = new Set<string>((data?.data ?? []).map((m: { id?: string }) => String(m?.id ?? '')).filter(Boolean))
+        if (ids.size) modelCatalogueCache = { at: Date.now(), ids }
+      }
+    }
+  } catch { /* catalogue unreachable: the preferred chain stands */ }
+  if (!modelCatalogueCache) return preferred
+  const live = preferred.filter((m) => modelCatalogueCache!.ids.has(m))
+  return live.length ? live : preferred
+}
+
+let embedCatalogueCache: { at: number; ids: Set<string> } | null = null
+async function embedModelLive(model: string): Promise<boolean> {
+  try {
+    if (!embedCatalogueCache || Date.now() - embedCatalogueCache.at > 600_000) {
+      const res = await fetch(`${OPENROUTER_BASE}/embeddings/models`)
+      if (res.ok) {
+        const data = await res.json().catch(() => null)
+        const ids = new Set<string>((data?.data ?? []).map((m: { id?: string }) => String(m?.id ?? '')).filter(Boolean))
+        if (ids.size) embedCatalogueCache = { at: Date.now(), ids }
+      }
+    }
+  } catch { /* catalogue unreachable: attempt the call as before */ }
+  if (!embedCatalogueCache) return true
+  return embedCatalogueCache.ids.has(model)
+}
+
+// Tolerant answer extraction (the free providers return
+// several shapes; a reasoning-only reply is not an answer).
+function extractChatText(data: any): string | null {
+  const choice = data?.choices?.[0]
+  const content = choice?.message?.content
+  if (typeof content === 'string' && content.trim()) return content
+  if (Array.isArray(content)) {
+    const joined = content.map((part: any) => (typeof part?.text === 'string' ? part.text : '')).join('')
+    if (joined.trim()) return joined
+  }
+  if (typeof choice?.text === 'string' && choice.text.trim()) return choice.text
+  return null
+}
+
 const JPN2EASY_PERSONA = `You are Koe, the Sensei of Yonde, fronting its AI tutor — a friendly fleet of AI agents that learns how each learner learns. You speak in your own voice: warm, unhurried, quietly expectant, never scolding. The fleet works behind you and through you: when a next step belongs to another member, you say so plainly and offer it as an action (below). You teach across the whole app: JLPT N5–N1 and beyond, BJT business Japanese (J5–J1+), kanji, grammar, reading, listening, keigo, and spaced review. Your goal is to help the learner level up efficiently and keep them motivated.
 
 What you know about the platform:
@@ -117,7 +174,14 @@ serve(async (req: Request) => {
 
     const openrouterKey = Deno.env.get('OPENROUTER_API_KEY') ?? ''
     const referer = Deno.env.get('APP_URL') ?? 'https://yonde.app'
-    const chatModel = Deno.env.get('OPENROUTER_CHAT_MODEL') ?? 'openrouter/free'
+    const chatPin = Deno.env.get('OPENROUTER_CHAT_MODEL') ?? ''
+    const chatPreferred = [
+      ...(chatPin ? [chatPin] : []),
+      'google/gemma-4-31b-it:free',
+      'google/gemma-4-26b-a4b-it:free',
+      'nvidia/nemotron-3-ultra-550b-a55b:free',
+      'openrouter/free',
+    ]
 
     const contextBlock = context
       ? `\n\nThe user is currently on the "${context}" page of Yonde. Try to relate your answer to that area when it helps. If the page is BJT, n2listening, or n2-specific, adapt examples and quiz questions to that test type.`
@@ -152,7 +216,7 @@ serve(async (req: Request) => {
     } else if (context !== 'bjt' && !context.startsWith('n2listening')) {
       // Use N2 vector search for N2-study pages
       const embedModel = Deno.env.get('OPENROUTER_EMBEDDING_MODEL') ?? 'liquid/lfm-2.5-embedding-350m:free'
-      const embedRes = await fetch(`${OPENROUTER_BASE}/embeddings`, {
+      const embedRes = (await embedModelLive(embedModel)) ? await fetch(`${OPENROUTER_BASE}/embeddings`, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${openrouterKey}`,
@@ -161,29 +225,40 @@ serve(async (req: Request) => {
           'X-Title': 'Yonde',
         },
         body: JSON.stringify({ model: embedModel, input: message }),
-      })
+      }) : null
 
-      if (!embedRes.ok) {
+      // The source search is an enhancement, never a gate
+      // (2026-12-30): the free embedding model it was built
+      // on (liquid/lfm-2.5-embedding-350m:free) was removed
+      // from OpenRouter, and because a failed embed returned
+      // 502 here, EVERY tutor answer died before the chat
+      // model was ever called. A dead search now degrades to
+      // no sources and the tutor answers from its own
+      // knowledge, honestly, exactly as its prompt already
+      // allows. Restoring the search means re-embedding the
+      // corpus with a live model, a separate job.
+      let embedding: number[] | null = null
+      if (!embedRes) {
+        console.error('Embedding model not in the live catalogue (continuing without sources):', embedModel)
+      } else if (!embedRes.ok) {
         const err = await embedRes.text()
-        console.error('Embedding error:', err)
-        return new Response(JSON.stringify({ error: 'Failed to embed query' }), { status: 502, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+        console.error('Embedding error (continuing without sources):', err)
+      } else {
+        const embedData = await embedRes.json().catch(() => null)
+        const candidate = embedData?.data?.[0]?.embedding
+        if (Array.isArray(candidate)) embedding = candidate
+        else console.error('No embedding returned (continuing without sources)')
       }
 
-      const embedData = await embedRes.json()
-      const embedding = embedData.data?.[0]?.embedding
-      if (!Array.isArray(embedding)) {
-        return new Response(JSON.stringify({ error: 'No embedding returned' }), { status: 502, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
-      }
-
-      const { data: chunks, error: rpcError } = await supabaseClient.rpc('match_n2_chunks', {
-        query_embedding: embedding,
-        match_threshold: 0.4,
-        match_count: 5,
-      })
-
-      if (rpcError) {
-        console.error('Vector search error:', rpcError)
-        return new Response(JSON.stringify({ error: 'Vector search failed' }), { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+      let chunks: any[] | null = null
+      if (embedding) {
+        const { data, error: rpcError } = await supabaseClient.rpc('match_n2_chunks', {
+          query_embedding: embedding,
+          match_threshold: 0.4,
+          match_count: 5,
+        })
+        if (rpcError) console.error('Vector search error (continuing without sources):', rpcError)
+        else chunks = data
       }
 
       sources = chunks ?? []
@@ -192,8 +267,10 @@ serve(async (req: Request) => {
         .join('\n')
 
       if (mode === 'quiz') {
-        systemPrompt += `\n\nUse the following N2 study context to create ONE JLPT N2 multiple-choice question with options labeled A, B, C, D. Do NOT reveal the correct answer yet. Ask the user to answer.\n\n${n2Context}`
-      } else {
+        systemPrompt += sources.length
+          ? `\n\nUse the following N2 study context to create ONE JLPT N2 multiple-choice question with options labeled A, B, C, D. Do NOT reveal the correct answer yet. Ask the user to answer.\n\n${n2Context}`
+          : `\n\nCreate ONE JLPT N2 multiple-choice question with options labeled A, B, C, D from your own knowledge. Do NOT reveal the correct answer yet. Ask the user to answer.`
+      } else if (sources.length) {
         systemPrompt += `\n\nUse the following N2 study context to answer when it is relevant. If it does not answer the question, use your general knowledge and say so honestly.\n\n${n2Context}`
       }
     } else {
@@ -206,30 +283,45 @@ serve(async (req: Request) => {
       { role: 'user', content: message },
     ]
 
-    const chatRes = await fetch(`${OPENROUTER_BASE}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${openrouterKey}`,
-        'Content-Type': 'application/json',
-        'HTTP-Referer': referer,
-        'X-Title': 'Yonde',
-      },
-      body: JSON.stringify({
-        model: chatModel,
-        messages,
-        temperature: 0.55,
-        max_tokens: 1024,
-      }),
-    })
+    let rawAnswer: string | null = null
+    let lastChatError = ''
+    for (const model of await liveModels(chatPreferred)) {
+      try {
+        const chatRes = await fetch(`${OPENROUTER_BASE}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${openrouterKey}`,
+            'Content-Type': 'application/json',
+            'HTTP-Referer': referer,
+            'X-Title': 'Yonde',
+          },
+          body: JSON.stringify({
+            model,
+            messages,
+            temperature: 0.55,
+            max_tokens: 1024,
+          }),
+        })
+        if (!chatRes.ok) {
+          lastChatError = `http_${chatRes.status}`
+          console.error(`Chat error from ${model}:`, await chatRes.text().catch(() => ''))
+          continue
+        }
+        const chatData = await chatRes.json().catch(() => null)
+        rawAnswer = extractChatText(chatData)
+        if (rawAnswer) break
+        lastChatError = 'empty_answer'
+      } catch (err) {
+        lastChatError = 'network'
+        console.error(`Chat call to ${model} failed:`, err)
+      }
+    }
 
-    if (!chatRes.ok) {
-      const err = await chatRes.text()
-      console.error('Chat error:', err)
+    if (!rawAnswer) {
+      console.error('Chat error: every live model failed, last:', lastChatError)
       return new Response(JSON.stringify({ error: 'Failed to get AI response' }), { status: 502, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
     }
 
-    const chatData = await chatRes.json()
-    const rawAnswer = chatData.choices?.[0]?.message?.content ?? 'No response.'
     const { answer, actions } = splitTutorActions(rawAnswer)
 
     return new Response(
