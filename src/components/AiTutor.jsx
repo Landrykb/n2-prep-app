@@ -7,7 +7,9 @@ import { loadTwin, topPatterns } from '../lib/twin.js'
 import { loadQueue } from '../lib/queue.js'
 import RichText from './RichText.jsx'
 import TtsButton from './TtsButton.jsx'
-import { Send, Loader2, Sparkles, RotateCcw, Copy, Check, Flag } from 'lucide-react'
+import Mascot from './Mascot.jsx'
+import { validateTutorActions, executeTutorAction, tutorActionLabel, tutorActionDoneLabel } from '../lib/tutorActions.js'
+import { Send, Loader2, RotateCcw, Copy, Check, Flag } from 'lucide-react'
 
 // Fleet coherence (Landry, 2026-11-08): four doors, not ten —
 // everything else is a free-text ask away in the input below.
@@ -22,10 +24,24 @@ function quickActions(level) {
 }
 
 function tutorGreeting(level) {
-  const base = 'Hi! I am your Yonde tutor — I can see what your fleet has been learning about you, so my answers are pitched to your real weak points.'
+  const base = 'Hi, I am Koe, your Sensei. I can see what your fleet has been learning about you, so my answers are pitched to your real weak points. Ask me anything, and when something is worth keeping or doing, I will put the button right here for you.'
   const pitch = level ? ` Your last diagnosis put you around ${level}.` : ''
   return `${base}${pitch}`
 }
+
+// The fleet, inside the tutor (issue #83): each member's
+// button does their actual job in the app. Nao's review
+// stays in the chat (it reads the error log server-side);
+// the rest are doors to the member's own surface, and
+// Tsuku's is the Reader's cook door via tutorActions.
+const FLEET_DOORS = [
+  { id: 'koe', label: 'Talk', action: { type: 'open', view: 'sensei' } },
+  { id: 'nao', label: 'Fix my errors', review: true },
+  { id: 'saki', label: "Today's session", action: { type: 'open', view: 'session' } },
+  { id: 'tsuku', label: 'Make a passage', action: { type: 'make_passage' } },
+  { id: 'hori', label: 'Read, fitted', action: { type: 'open', view: 'reader' } },
+  { id: 'michi', label: 'Week letter', action: { type: 'open', view: 'coach' } },
+]
 
 // What the fleet knows, in one compact block for the chat
 // function: the Twin's top recurring slips, the diagnosis and
@@ -56,11 +72,12 @@ function tutorContext() {
     return lines.join('\n')
   } catch { return '' }
 }
-export default function AiTutor({ context = '', compact = false }) {
+export default function AiTutor({ context = '', compact = false, onNavigate = null }) {
   const level = (() => { try { return loadDiagnosis()?.jlptEstimate || null } catch { return null } })()
   const QUICK_ACTIONS = quickActions(level)
   const { isSupabaseConfigured } = useAuth()
   const [reported, setReported] = useState({})
+  const [doneActions, setDoneActions] = useState({})
   // Report/flag for AI-generated replies (Google Play AI-Generated Content
   // policy + Apple 1.2 posture — Doc 15 §1). Flags are kept on-device today
   // (jpn:ai-flags:v1); they move to the moderation inbox with the server
@@ -158,7 +175,7 @@ export default function AiTutor({ context = '', compact = false }) {
         body: { message: text, history, mode, context, learner: tutorContext() },
       })
       if (error) throw error
-      setMessages((m) => [...m, { role: 'assistant', content: data.answer || 'No response.', sources: data.sources || [], pending: true }])
+      setMessages((m) => [...m, { role: 'assistant', content: data.answer || 'No response.', sources: data.sources || [], actions: validateTutorActions(data.actions), pending: true }])
     } catch (err) {
       setMessages((m) => [...m, { role: 'assistant', content: 'The tutor could not answer just now — please try again in a moment.', pending: false }])
       console.error('[tutor] request failed', err)
@@ -171,6 +188,27 @@ export default function AiTutor({ context = '', compact = false }) {
   const runQuick = (action) => {
     setMode(action.mode)
     send(action.prompt)
+  }
+
+  // A proposed action runs only on the learner's tap, and
+  // the tap is remembered on the message so the button
+  // becomes its own confirmation.
+  const runAction = (msgIdx, actIdx, action) => {
+    const key = `${msgIdx}:${actIdx}`
+    if (doneActions[key]) return
+    const result = executeTutorAction(action)
+    setDoneActions((d) => ({ ...d, [key]: tutorActionDoneLabel(action, result) }))
+    if (action.type !== 'add_to_queue') onNavigate?.()
+  }
+
+  const runFleetDoor = (door) => {
+    if (door.review) {
+      const review = QUICK_ACTIONS.find((a) => a.mode === 'review')
+      if (review) runQuick(review)
+      return
+    }
+    executeTutorAction(door.action)
+    onNavigate?.()
   }
 
 
@@ -218,11 +256,24 @@ export default function AiTutor({ context = '', compact = false }) {
   return (
     <div className={compact ? 'h-full flex flex-col space-y-3' : 'max-w-4xl mx-auto space-y-4'}>
       <div className="flex items-center gap-3">
-        <Sparkles className="text-[#FF8A75]" size={22} />
+        <Mascot agent="koe" size={40} showName={false} />
         <div>
-          <h2 className="text-xl sm:text-2xl font-bold text-white leading-tight">Yonde AI Tutor</h2>
-          <p className="text-xs text-slate-400">N5–N1 & Beyond · BJT · Kanji · Grammar · Listening · Study Strategy</p>
+          <h2 className="text-xl sm:text-2xl font-bold text-white leading-tight">Koe · Yonde AI Tutor</h2>
+          <p className="text-xs text-slate-400">Your Sensei, with the whole fleet behind her · N5–N1 & Beyond · BJT · Kanji · Grammar · Listening</p>
         </div>
+      </div>
+
+      <div className="flex flex-wrap gap-1.5" aria-label="Your fleet">
+        {FLEET_DOORS.map((door) => (
+          <button
+            key={door.id}
+            onClick={() => runFleetDoor(door)}
+            className="flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full bg-bun-800 border border-bun-600/40 text-[11px] text-slate-300 hover:text-white hover:border-[#FF6B57]/40 transition"
+          >
+            <Mascot agent={door.id} size={18} showName={false} motion="none" />
+            {door.label}
+          </button>
+        ))}
       </div>
 
       <div className="flex flex-wrap gap-2">
@@ -242,8 +293,10 @@ export default function AiTutor({ context = '', compact = false }) {
           {messages.map((msg, i) => {
             const isLast = i === messages.length - 1
             const isStreaming = isLast && msg.role === 'assistant' && msg.pending
+            const msgActions = msg.role === 'assistant' ? validateTutorActions(msg.actions) : []
             return (
               <div key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                {msg.role === 'assistant' && <span className="mr-1.5 mt-1 shrink-0"><Mascot agent="koe" size={22} showName={false} motion="none" /></span>}
                 <div className="max-w-[92%] sm:max-w-[85%] w-full">
                   <div
                     className={`rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
@@ -269,6 +322,26 @@ export default function AiTutor({ context = '', compact = false }) {
                         : <button onClick={() => reportReply(i, msg.content)} className="p-1.5 rounded-lg bg-bun-800/50 hover:bg-bun-700 text-slate-400 hover:text-rose-300" title="Report this AI reply — wrong or offensive content">
                             <Flag size={13} />
                           </button>}
+                    </div>
+                  )}
+                  {msg.role === 'assistant' && !msg.pending && msgActions.length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {msgActions.map((action, j) => {
+                        const doneLabel = doneActions[`${i}:${j}`]
+                        return doneLabel ? (
+                          <span key={j} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-400/30 text-xs text-emerald-300">
+                            <Check size={13} /> {doneLabel}
+                          </span>
+                        ) : (
+                          <button
+                            key={j}
+                            onClick={() => runAction(i, j, action)}
+                            className="px-3 py-1.5 rounded-full bg-[#FF6B57]/15 border border-[#FF6B57]/40 text-xs text-[#FFA08D] hover:bg-[#FF6B57]/25 transition"
+                          >
+                            {tutorActionLabel(action)}
+                          </button>
+                        )
+                      })}
                     </div>
                   )}
                   {msg.sources && msg.sources.length > 0 && (
