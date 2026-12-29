@@ -163,27 +163,36 @@ serve(async (req: Request) => {
         body: JSON.stringify({ model: embedModel, input: message }),
       })
 
+      // The source search is an enhancement, never a gate
+      // (2026-12-30): the free embedding model it was built
+      // on (liquid/lfm-2.5-embedding-350m:free) was removed
+      // from OpenRouter, and because a failed embed returned
+      // 502 here, EVERY tutor answer died before the chat
+      // model was ever called. A dead search now degrades to
+      // no sources and the tutor answers from its own
+      // knowledge, honestly, exactly as its prompt already
+      // allows. Restoring the search means re-embedding the
+      // corpus with a live model, a separate job.
+      let embedding: number[] | null = null
       if (!embedRes.ok) {
         const err = await embedRes.text()
-        console.error('Embedding error:', err)
-        return new Response(JSON.stringify({ error: 'Failed to embed query' }), { status: 502, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+        console.error('Embedding error (continuing without sources):', err)
+      } else {
+        const embedData = await embedRes.json().catch(() => null)
+        const candidate = embedData?.data?.[0]?.embedding
+        if (Array.isArray(candidate)) embedding = candidate
+        else console.error('No embedding returned (continuing without sources)')
       }
 
-      const embedData = await embedRes.json()
-      const embedding = embedData.data?.[0]?.embedding
-      if (!Array.isArray(embedding)) {
-        return new Response(JSON.stringify({ error: 'No embedding returned' }), { status: 502, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
-      }
-
-      const { data: chunks, error: rpcError } = await supabaseClient.rpc('match_n2_chunks', {
-        query_embedding: embedding,
-        match_threshold: 0.4,
-        match_count: 5,
-      })
-
-      if (rpcError) {
-        console.error('Vector search error:', rpcError)
-        return new Response(JSON.stringify({ error: 'Vector search failed' }), { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+      let chunks: any[] | null = null
+      if (embedding) {
+        const { data, error: rpcError } = await supabaseClient.rpc('match_n2_chunks', {
+          query_embedding: embedding,
+          match_threshold: 0.4,
+          match_count: 5,
+        })
+        if (rpcError) console.error('Vector search error (continuing without sources):', rpcError)
+        else chunks = data
       }
 
       sources = chunks ?? []
@@ -192,8 +201,10 @@ serve(async (req: Request) => {
         .join('\n')
 
       if (mode === 'quiz') {
-        systemPrompt += `\n\nUse the following N2 study context to create ONE JLPT N2 multiple-choice question with options labeled A, B, C, D. Do NOT reveal the correct answer yet. Ask the user to answer.\n\n${n2Context}`
-      } else {
+        systemPrompt += sources.length
+          ? `\n\nUse the following N2 study context to create ONE JLPT N2 multiple-choice question with options labeled A, B, C, D. Do NOT reveal the correct answer yet. Ask the user to answer.\n\n${n2Context}`
+          : `\n\nCreate ONE JLPT N2 multiple-choice question with options labeled A, B, C, D from your own knowledge. Do NOT reveal the correct answer yet. Ask the user to answer.`
+      } else if (sources.length) {
         systemPrompt += `\n\nUse the following N2 study context to answer when it is relevant. If it does not answer the question, use your general knowledge and say so honestly.\n\n${n2Context}`
       }
     } else {
