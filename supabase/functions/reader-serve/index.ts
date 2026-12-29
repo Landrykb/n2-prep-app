@@ -127,6 +127,34 @@ function genModels(): string[] {
   return [...new Set(chain)]
 }
 
+// Model availability (owner, 2026-12-30: "always use
+// actually available models"): the preferred chain is
+// filtered against OpenRouter's live catalogue, cached
+// ten minutes per instance, so a removed model is never
+// called. If the catalogue itself is unreachable, the
+// preferred chain is used as-is: the check can never
+// become the failure it prevents.
+let modelCatalogueCache: { at: number; ids: Set<string> } | null = null
+async function liveModels(preferred: string[]): Promise<string[]> {
+  try {
+    if (!modelCatalogueCache || Date.now() - modelCatalogueCache.at > 600_000) {
+      const res = await fetch('https://openrouter.ai/api/v1/models')
+      if (res.ok) {
+        const data = await res.json().catch(() => null) as { data?: Array<{ id?: string }> } | null
+        const ids = new Set<string>((data?.data ?? []).map((m) => String(m?.id ?? '')).filter(Boolean))
+        if (ids.size) modelCatalogueCache = { at: Date.now(), ids }
+      }
+    }
+  } catch { /* catalogue unreachable: the preferred chain stands */ }
+  if (!modelCatalogueCache) return preferred
+  const live = preferred.filter((m) => modelCatalogueCache!.ids.has(m))
+  return live.length ? live : preferred
+}
+
+async function genModelsLive(): Promise<string[]> {
+  return liveModels(genModels())
+}
+
 // Pull the passage text out of a chat-completions response,
 // tolerantly: plain string content (the classic shape),
 // content as an array of parts (several free providers),
@@ -473,7 +501,7 @@ serve(async (req: Request) => {
       const chars = GEN_LENGTH_BY_BAND[serveBand] ?? 200
       let forbidden: string[] = []
       let calls = 0
-      const models = genModels()
+      const models = await genModelsLive()
       // Rotate the starting model per serve (2026-11-10):
       // when one provider's free pool is in a 429 storm, the
       // next serve knocks on a different door first instead

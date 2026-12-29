@@ -57,6 +57,29 @@ serve(async (req: Request) => {
     const openrouterKey = Deno.env.get('OPENROUTER_API_KEY') ?? ''
     const referer = Deno.env.get('APP_URL') ?? 'https://yonde.app'
     const embedModel = Deno.env.get('OPENROUTER_EMBEDDING_MODEL') ?? 'liquid/lfm-2.5-embedding-350m:free'
+
+    // Availability first (2026-12-30): the default model
+    // above was removed from OpenRouter, and this function
+    // used to answer 200 with indexed: 0 forever, a silent
+    // death. An operator tool fails LOUD: when the
+    // configured model is absent from the live embeddings
+    // catalogue, the run stops and names it. When the
+    // catalogue itself is unreachable, the run proceeds as
+    // before: the check never becomes the failure.
+    try {
+      const catRes = await fetch(`${OPENROUTER_BASE}/embeddings/models`)
+      if (catRes.ok) {
+        const cat = await catRes.json().catch(() => null)
+        const ids = new Set<string>((cat?.data ?? []).map((m: any) => String(m?.id ?? '')).filter(Boolean))
+        if (ids.size && !ids.has(embedModel)) {
+          return new Response(
+            JSON.stringify({ error: `Embedding model not available on OpenRouter: ${embedModel}. Set OPENROUTER_EMBEDDING_MODEL to a live model (and re-embed the corpus with it) before running.` }),
+            { status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+          )
+        }
+      }
+    } catch { /* catalogue unreachable: proceed */ }
+
     let indexed = 0
 
     for (let i = 0; i < rows.length; i += BATCH_SIZE) {
