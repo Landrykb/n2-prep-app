@@ -32,7 +32,8 @@
     "eval:corrector": "TZ=UTC node scripts/eval-corrector.mjs",
     "test:ambient": "TZ=UTC node tests/ambient.test.mjs",
     "test:heardauto": "TZ=UTC node tests/heardauto.test.mjs",
-    "test:heardvault": "TZ=UTC node tests/heardvault.test.mjs"
+    "test:heardvault": "TZ=UTC node tests/heardvault.test.mjs",
+    "test:tutor": "TZ=UTC node tests/tutor.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.109.0",

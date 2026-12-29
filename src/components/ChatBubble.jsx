@@ -1,7 +1,8 @@
 import { useState, lazy, Suspense } from 'react'
-import { MessageCircle, X, Bot } from 'lucide-react'
+import { MessageCircle, X } from 'lucide-react'
 import { useLanguage } from '../hooks/useLanguage.js'
 import { Skel } from './Skeleton.jsx'
+import Mascot from './Mascot.jsx'
 
 // Only pull the tutor bundle once the user actually opens the chat.
 const AiTutor = lazy(() => import('./AiTutor.jsx'))
@@ -17,7 +18,7 @@ export default function ChatBubble({ context }) {
         aria-label={t('shell.tutor.openLabel')}
         className="fixed z-40 flex items-center gap-2 px-4 py-3 rounded-full bg-[#FF6B57] hover:bg-[#FF7F6E] text-white font-medium shadow-lg shadow-[#FF6B57]/30 transition hover:-translate-y-1 right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] lg:right-6 lg:bottom-6"
       >
-        <Bot size={20} />
+        <Mascot agent="koe" size={20} showName={false} motion="none" />
         <span className="hidden sm:inline text-sm">{t('shell.tutor.ask')}</span>
       </button>
 
@@ -38,7 +39,7 @@ export default function ChatBubble({ context }) {
             </div>
             <div className="flex-1 min-h-0 overflow-hidden p-4">
               <Suspense fallback={<div role="status" className="space-y-3 pt-1"><span className="sr-only">{t('shell.tutor.loading')}</span><Skel className="h-16 w-3/4 rounded-2xl" /><Skel className="h-16 w-2/3 rounded-2xl ml-auto" /><Skel className="h-16 w-3/4 rounded-2xl" /></div>}>
-                <AiTutor context={context} compact />
+                <AiTutor context={context} compact onNavigate={() => setOpen(false)} />
               </Suspense>
             </div>
           </div>

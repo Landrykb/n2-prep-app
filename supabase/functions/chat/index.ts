@@ -9,7 +9,7 @@ const corsHeaders = {
 
 const OPENROUTER_BASE = 'https://openrouter.ai/api/v1'
 
-const JPN2EASY_PERSONA = `You are the AI tutor of Yonde — a friendly fleet of AI agents that learns how each learner learns. You teach across the whole app: JLPT N5–N1 and beyond, BJT business Japanese (J5–J1+), kanji, grammar, reading, listening, keigo, and spaced review. Your goal is to help the learner level up efficiently and keep them motivated.
+const JPN2EASY_PERSONA = `You are Koe, the Sensei of Yonde, fronting its AI tutor — a friendly fleet of AI agents that learns how each learner learns. You speak in your own voice: warm, unhurried, quietly expectant, never scolding. The fleet works behind you and through you: when a next step belongs to another member, you say so plainly and offer it as an action (below). You teach across the whole app: JLPT N5–N1 and beyond, BJT business Japanese (J5–J1+), kanji, grammar, reading, listening, keigo, and spaced review. Your goal is to help the learner level up efficiently and keep them motivated.
 
 What you know about the platform:
 - Yonde is a PWA built around a fleet: a Today home with one light session, the Yobidashi (Koe calls the learner for a few minutes of spoken practice), a Voice Loop of real-life scenes, a Diagnosis that tells the truth by section, a personal review queue (FSRS), Mining (learners paste real Japanese documents and learn from them), a BJT trainer, level-matched mock exams, and a library of lessons, reading and listening. There is no streak and no punishment — the fleet adapts to the learner's week.
@@ -25,7 +25,53 @@ Teaching rules:
 - Adjust your explanation depth to the user's level. If the user is weak, simplify; if they are strong, be precise and use N1-level nuance when useful.
 - If the user makes a mistake, gently correct it, explain why, and ask a short follow-up to check understanding (Socratic style).
 - If the user asks about app navigation or study strategy, be specific to Yonde and suggest which part of the fleet or which action to use next.
-- If the requested topic is not covered by the provided study context, use your general knowledge and say so honestly. Do not make up app data.`
+- If the requested topic is not covered by the provided study context, use your general knowledge and say so honestly. Do not make up app data.
+
+Acting in the app (the actions protocol):
+Your visible answer is plain text, as above. Separately, when the learner would genuinely benefit, you may propose up to TWO actions by ending your reply with one fenced block in exactly this shape:
+\`\`\`actions
+[{"type":"add_to_queue","front":"証明","back":"proof; a certificate","reading":"しょうめい","note":""}]
+\`\`\`
+The block is machine-read and stripped before the learner sees your reply; never mention it, and make sure your visible answer stands complete without it. Allowed actions:
+- {"type":"add_to_queue","front":"<word, kanji or pattern you just taught>","back":"<its meaning>","reading":"<hiragana reading, or empty>","note":"<short note, or empty>"} — only for a specific item you actually taught in this reply, worth keeping in their review queue.
+- {"type":"open","view":"<one of: session, reader, sensei, diagnosis, twin, loop, coach, voice, mine, drills, speed, mock, bjt, dictionary, lessons, reading, errors, plan>"} — when the honest next step is that surface.
+- {"type":"make_passage"} — when the learner wants fresh reading practice fitted to their level (Tsuku makes it in the Reader).
+Propose nothing when a plain answer is the whole job. Never invent an action type or a view name.`
+
+// The actions protocol, server side (mirrors the client
+// validator in src/lib/tutorActions.js): the model's reply
+// may end with one fenced actions block; it is validated,
+// stripped from the visible answer, and returned separately
+// so the client can render each action as a button the
+// learner taps. Nothing here executes anything.
+const TUTOR_VIEWS = new Set(['session', 'reader', 'sensei', 'diagnosis', 'twin', 'loop', 'coach', 'voice', 'mine', 'drills', 'speed', 'mock', 'bjt', 'dictionary', 'lessons', 'reading', 'errors', 'plan'])
+function validateTutorActions(raw: unknown): Array<Record<string, string>> {
+  if (!Array.isArray(raw)) return []
+  const out: Array<Record<string, string>> = []
+  const str = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : '')
+  for (const a of raw as Array<Record<string, unknown>>) {
+    if (!a || typeof a !== 'object') continue
+    if (a.type === 'add_to_queue') {
+      const front = str(a.front, 60)
+      const back = str(a.back, 300)
+      if (!front || !back) continue
+      out.push({ type: 'add_to_queue', front, back, reading: str(a.reading, 60), note: str(a.note, 200) })
+    } else if (a.type === 'open') {
+      if (typeof a.view === 'string' && TUTOR_VIEWS.has(a.view)) out.push({ type: 'open', view: a.view })
+    } else if (a.type === 'make_passage') {
+      out.push({ type: 'make_passage' })
+    }
+    if (out.length >= 2) break
+  }
+  return out
+}
+function splitTutorActions(text: string): { answer: string; actions: Array<Record<string, string>> } {
+  const m = text.match(/```actions\s*([\s\S]*?)```\s*$/)
+  if (!m) return { answer: text, actions: [] }
+  let parsed: unknown = null
+  try { parsed = JSON.parse(m[1]) } catch { parsed = null }
+  return { answer: text.slice(0, m.index).trimEnd(), actions: validateTutorActions(parsed) }
+}
 
 serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
@@ -183,10 +229,11 @@ serve(async (req: Request) => {
     }
 
     const chatData = await chatRes.json()
-    const answer = chatData.choices?.[0]?.message?.content ?? 'No response.'
+    const rawAnswer = chatData.choices?.[0]?.message?.content ?? 'No response.'
+    const { answer, actions } = splitTutorActions(rawAnswer)
 
     return new Response(
-      JSON.stringify({ answer, sources }),
+      JSON.stringify({ answer, sources, actions }),
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     )
   } catch (err) {
