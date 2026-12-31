@@ -1354,7 +1354,18 @@ export default function Reader({ setActive, onSignIn }) {
               <Mascot agent="hori" size={38} showName={false} />
               <h2 className="text-base font-bold text-white leading-snug">{t('reader.dugUp', { topic: pick.passage.topic || t('reader.defaultTopic'), band: pick.passage.band })}</h2>
             </div>
-            <PassageText text={pick.passage.text} newWords={pick.newWords} highlightWord={pulseWord} />
+            {pick.passage.source === 'street' ? (
+              // The street lane (issue #93): a real sign
+              // renders as a sign, a plaque with the text
+              // centered under its real-life tag. The words
+              // stay tappable through the same PassageText.
+              <div className="rounded-2xl border-2 border-white/15 bg-[#0D0B1E] px-4 py-6 text-center space-y-3">
+                <p className="text-[11px] font-bold tracking-[0.18em] text-[#FF8A75] uppercase">{t('reader.streetTag')}</p>
+                <PassageText text={pick.passage.text} newWords={pick.newWords} highlightWord={pulseWord} />
+              </div>
+            ) : (
+              <PassageText text={pick.passage.text} newWords={pick.newWords} highlightWord={pulseWord} />
+            )}
             {/* Grammar highlight (issue #48): the new pattern
                 in this text, named with its level, like the
                 new kanji. */}
