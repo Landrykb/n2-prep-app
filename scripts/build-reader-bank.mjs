@@ -11,6 +11,10 @@
 //     scene's own level band, topic = its domain.
 //   source 'bank'  — the app's existing mock-exam reading passages
 //     (src/data.js `passages`, all N2), topic = the passage title.
+//   source 'street' — the street lane (src/data/streetSigns.js,
+//     issue #93): real sign texts with authored companion
+//     lines in mostly below-band vocabulary, topic naming
+//     where the sign stands.
 //   source 'graded' — the graded-reader lane (src/data/readerBank.js,
 //     2026-11-11): passages written FOR the bank in mostly below-band
 //     vocabulary with a light at-band dose, so fitted learners have
@@ -55,6 +59,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { scenes } from '../src/data/scenes.js'
 import { passages } from '../src/data.js'
 import { gradedPassages } from '../src/data/readerBank.js'
+import { streetSigns } from '../src/data/streetSigns.js'
 import { parseDeckEntry, localEntries } from '../src/lib/dictionary.js'
 import { segmentFurigana, buildFuriganaIndex, cleanReading } from '../src/lib/furigana.js'
 import { bandRank } from '../src/lib/readerFit.js'
@@ -458,6 +463,19 @@ export function buildRows() {
       source: 'graded',
       extra: [],
       grammar: p.grammar || null,
+    })
+  }
+  // The street lane (issue #93): real signs, our own
+  // companion lines, topic naming where the sign stands.
+  for (const p of streetSigns) {
+    rows.push({
+      id: p.id,
+      band: p.band,
+      topic: p.topic,
+      text: p.text,
+      source: 'street',
+      extra: [],
+      grammar: null,
     })
   }
   return rows.map((r) => {
