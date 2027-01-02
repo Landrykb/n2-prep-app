@@ -32,11 +32,15 @@ export async function fetchKanjiCards() {
     .eq('user_id', userId)
     .order('next_due_at', { ascending: true })
   if (error || !data) return { rows: [], due: [] }
+  // Word cards (migration 00039) are a Telegram surface for
+  // now: this deck renders per-kanji faces, so multi-glyph
+  // rows stay out of it.
+  const kanjiRows = data.filter((r) => [...String(r.kanji)].length === 1)
   const now = Date.now()
-  const due = data.filter(
+  const due = kanjiRows.filter(
     (r) => r.sends < CARD_TOTAL && new Date(r.next_due_at).getTime() <= now,
   )
-  return { rows: data, due }
+  return { rows: kanjiRows, due }
 }
 
 async function updateRow(kanji, patch) {
