@@ -1761,7 +1761,17 @@ serve(async (req: Request) => {
           return [...w].filter((ch) => /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(ch))
         }),
       )]
-      await registerKanjiCards(link.user_id, cardKanji.length ? cardKanji : newKanji)
+      // Word cards (owner, 2027-01-02): the dose WORDS card too —
+      // the word itself is the learning target, and a deck of
+      // bare glyphs was repeating the same few kanji forever.
+      const cardWords = (newWords as Array<{ word?: string; reading?: string; meaning?: string }>)
+        .map((c) => ({
+          w: String(c?.word ?? ''),
+          r: String(c?.reading ?? ''),
+          m: String(c?.meaning ?? ''),
+        }))
+        .filter(({ w }) => /[㐀-䶿一-鿿豈-﫿]/.test(w))
+      await registerKanjiCards(link.user_id, cardWords.length ? [...cardWords, ...cardKanji] : newKanji)
       return 'sent'
     }
 
@@ -3274,14 +3284,47 @@ serve(async (req: Request) => {
     // two months — 0h, +4h, +9h, 1d, 2d, 4d, 7d, 14d, 30d, 60d.
     const CARD_ECHO_HOURS = [0, 4, 9, 24, 48, 96, 168, 336, 720, 1440]
 
-    const registerKanjiCards = async (userId: string, kanjiList: string[]) => {
-      // Never card the basics (old-JLPT N5/N4): a card exists
-      // to teach a NEW kanji, and fallback glyphs from a
-      // passage include plenty the learner has known for
-      // years (owner receipts, 2026-11-15: 日・月・口 cards).
-      const fresh = [...new Set(kanjiList)].filter((k) => k && k.length === 1 && !BASIC_KANJI.has(k))
-      if (!fresh.length) return
-      const rows = fresh.map((kanji) => ({ user_id: userId, kanji }))
+    // A card entry is either a bare kanji glyph (string) or a
+    // dose word ({ w, r, m }): word cards (owner, 2027-01-02 —
+    // "full words like I imagined") card the word itself on the
+    // same echo schedule, its reading + gloss riding the row so
+    // the quiz grades and the answer teaches.
+    const KANJI_CHAR_RE = /[㐀-䶿一-鿿豈-﫿]/
+    const registerKanjiCards = async (
+      userId: string,
+      items: Array<string | { w?: string; r?: string | null; m?: string | null }>,
+    ) => {
+      const seen = new Set<string>()
+      const rows: Array<Record<string, unknown>> = []
+      for (const item of items) {
+        if (typeof item === 'string') {
+          // Never card the basics (old-JLPT N5/N4): a card exists
+          // to teach a NEW kanji, and fallback glyphs from a
+          // passage include plenty the learner has known for
+          // years (owner receipts, 2026-11-15: 日・月・口 cards).
+          if (item.length === 1 && !BASIC_KANJI.has(item) && !seen.has(item)) {
+            seen.add(item)
+            rows.push({ user_id: userId, kanji: item })
+          }
+          continue
+        }
+        // Word cards: 2–8 glyphs, at least one kanji. The
+        // length cap keeps every callback_data under
+        // Telegram's 64-byte limit and the question face
+        // readable.
+        const w = String(item?.w ?? '').trim()
+        if (seen.has(w) || !KANJI_CHAR_RE.test(w)) continue
+        const len = [...w].length
+        if (len < 2 || len > 8) continue
+        seen.add(w)
+        rows.push({
+          user_id: userId,
+          kanji: w,
+          reading: String(item?.r ?? '').trim() || null,
+          meaning: String(item?.m ?? '').trim() || null,
+        })
+      }
+      if (!rows.length) return
       const { error } = await supabaseAdmin.from('kanji_cards')
         .upsert(rows, { onConflict: 'user_id,kanji', ignoreDuplicates: true })
       if (error) console.error('reader-bot: kanji card register failed', error.message)
@@ -3301,7 +3344,23 @@ serve(async (req: Request) => {
       await pokeWorker(supabaseAdmin)
     }
 
-    type CardRow = { user_id: string; kanji: string; sends: number; first_seen_at: string }
+    // reading/meaning ride the row only for word cards
+    // (migration 00039); single-kanji rows leave them null,
+    // their readings living in card-readings.json.
+    type CardRow = { user_id: string; kanji: string; sends: number; first_seen_at: string; reading?: string | null; meaning?: string | null }
+
+    const isWordCard = (kanji: string) => [...String(kanji)].length > 1
+
+    // A word card's reading rides its row; rows registered
+    // from reactions carry none, so the deck gloss and the
+    // JMdict alternates fill the gap — a lookup, never a guess.
+    const wordReadingOf = (row: CardRow): string => {
+      const direct = String(row.reading ?? '').trim()
+      if (direct) return direct
+      const gloss = (DECK_GLOSS as Record<string, { reading?: string }>)[row.kanji]
+      const alt = (JMDICT_READINGS_ALT as Record<string, string[]>)[row.kanji]
+      return String(gloss?.reading ?? alt?.[0] ?? '').trim()
+    }
 
     const cardSignedUrl = async (kanji: string, face: 'answer' | 'question'): Promise<string | null> => {
       const cp = (kanji.codePointAt(0) ?? 0).toString(16)
@@ -3406,6 +3465,12 @@ serve(async (req: Request) => {
     // kanji's own data, so any card can serve its hints
     // with no saved state.
     const cardHintsFor = async (kanji: string): Promise<string[]> => {
+      // A word card's one hint is its meaning — a nudge
+      // toward the reading that never names it.
+      if (isWordCard(kanji)) {
+        const gloss = (DECK_GLOSS as Record<string, { meaning?: string }>)[kanji]
+        return gloss?.meaning ? [`It means “${gloss.meaning}”.`] : []
+      }
       const hints: string[] = []
       const hook = await hookFor(kanji)
       if (hook) hints.push(hook)
@@ -3469,11 +3534,79 @@ serve(async (req: Request) => {
     }
 
     type QuizCtx = { pos: number; total: number; familyLabel: string; onDemandChat?: number }
+
+    // Desync jitter (owner fix, 2026-12-07): the schedule
+    // anchors on first_seen_at, so a cohort registered
+    // together came due at the SAME timestamp — a burst,
+    // then weeks of silence. Each card carries a stable
+    // per-kanji offset worth up to 10% of its step (added,
+    // never subtracted: spacing is a minimum), so cards
+    // that start together drift apart at the long steps
+    // and never re-bunch.
+    const advanceCardSchedule = async (row: CardRow) => {
+      const sends = row.sends + 1
+      const firstSeen = new Date(row.first_seen_at).getTime()
+      const stepH = sends < CARD_ECHO_HOURS.length ? CARD_ECHO_HOURS[sends] : 365 * 24
+      let kh = 0
+      for (const ch of row.kanji) kh = (kh * 31 + (ch.codePointAt(0) ?? 0)) >>> 0
+      const jitterH = (kh % 1000) / 1000 * stepH * 0.1
+      const nextDue = new Date(firstSeen + (stepH + jitterH) * 3600_000).toISOString()
+      await supabaseAdmin.from('kanji_cards')
+        .update({ sends, next_due_at: nextDue, last_sent_at: new Date().toISOString() })
+        .eq('user_id', row.user_id).eq('kanji', row.kanji)
+      await logEvent(row.user_id, 'kanji_card_sent', { kanji: row.kanji, send: sends })
+    }
+
+    // A word card (owner, 2027-01-02): no painted face — the
+    // word IS the picture. A text question with the same
+    // reading buttons, Hint, Show answer, and echo step as
+    // the kanji cards. The reading rides the row (or the
+    // deck gloss); without one the card is skipped, never
+    // guessed.
+    const sendWordCard = async (
+      chatId: number,
+      row: CardRow,
+      ctx?: QuizCtx,
+    ): Promise<{ status: string; messageId: number; options: string[] }> => {
+      const reading = wordReadingOf(row)
+      if (!reading) return { status: 'skipped', messageId: 0, options: [] }
+      const head = ctx && ctx.total > 1
+        ? `${row.kanji} · ${row.sends + 1}/${CARD_ECHO_HOURS.length} · ${ctx.familyLabel} · ${ctx.pos} of ${ctx.total}`
+        : `${row.kanji} · ${row.sends + 1}/${CARD_ECHO_HOURS.length}`
+      const quizOpts = readingOptions(row.kanji, reading, '', [], row.sends + 1)
+      const optionRows = quizOpts
+        ? [0, 2].map((i) => quizOpts.options.slice(i, i + 2).map((opt, j) => ({
+            text: opt,
+            callback_data: `cardans:${row.kanji}:${row.sends + 1}:${i + j}`,
+          })))
+        : []
+      const hints = await cardHintsFor(row.kanji)
+      const tailRow = hints.length
+        ? [
+            { text: 'Hint', callback_data: `cardhint:${row.kanji}:0` },
+            { text: 'Show answer', callback_data: `cardshow:${row.kanji}` },
+          ]
+        : [{ text: 'Show answer', callback_data: `cardshow:${row.kanji}` }]
+      const res = await tg(botToken, 'sendMessage', {
+        chat_id: chatId,
+        text: [head, 'How do you read this? Tap the reading.'].join('\n'),
+        reply_markup: { inline_keyboard: [...optionRows, tailRow] },
+      }).catch(() => null) as { ok?: boolean; result?: { message_id?: number } } | null
+      if (!res?.ok) return { status: 'failed', messageId: 0, options: [] }
+      const messageId = Number(res.result?.message_id ?? 0)
+      await recordReactionTarget(chatId, messageId, 'card', row.kanji, row.user_id)
+      await advanceCardSchedule(row)
+      return { status: 'sent', messageId, options: quizOpts?.options ?? [] }
+    }
+
     const sendKanjiCard = async (
       chatId: number,
       row: CardRow,
       ctx?: QuizCtx,
     ): Promise<{ status: string; messageId: number; options: string[] }> => {
+      // Word cards ride the text door — the painted faces
+      // are per-kanji renders, a word never has one.
+      if (isWordCard(row.kanji)) return sendWordCard(chatId, row, ctx)
       // Retrieval first (the testing effect): the QUESTION
       // face goes out, sound part in coral, and the learner
       // answers with the reading in hiragana (issue #43).
@@ -3536,25 +3669,7 @@ serve(async (req: Request) => {
       // Reactions that teach (issue #53): the question face
       // is a reaction target for its owner.
       await recordReactionTarget(chatId, messageId, 'card', row.kanji, row.user_id)
-      const sends = row.sends + 1
-      const firstSeen = new Date(row.first_seen_at).getTime()
-      // Desync jitter (owner fix, 2026-12-07): the schedule
-      // anchors on first_seen_at, so a cohort registered
-      // together came due at the SAME timestamp — a burst,
-      // then weeks of silence. Each card now carries a
-      // stable per-kanji offset worth up to 10% of its
-      // step (added, never subtracted: spacing is a
-      // minimum), so cards that start together drift
-      // apart at the long steps and never re-bunch.
-      const stepH = sends < CARD_ECHO_HOURS.length ? CARD_ECHO_HOURS[sends] : 365 * 24
-      let kh = 0
-      for (const ch of row.kanji) kh = (kh * 31 + (ch.codePointAt(0) ?? 0)) >>> 0
-      const jitterH = (kh % 1000) / 1000 * stepH * 0.1
-      const nextDue = new Date(firstSeen + (stepH + jitterH) * 3600_000).toISOString()
-      await supabaseAdmin.from('kanji_cards')
-        .update({ sends, next_due_at: nextDue, last_sent_at: new Date().toISOString() })
-        .eq('user_id', row.user_id).eq('kanji', row.kanji)
-      await logEvent(row.user_id, 'kanji_card_sent', { kanji: row.kanji, send: sends })
+      await advanceCardSchedule(row)
       return { status: 'sent', messageId, options: quizOpts?.options ?? [] }
     }
 
@@ -3608,23 +3723,39 @@ serve(async (req: Request) => {
       answerText: string | null,
     ): Promise<boolean> => {
       const kanji = quiz.current
-      const readings = await readingsFor(kanji)
+      const { data: row } = await supabaseAdmin.from('kanji_cards')
+        .select('user_id, kanji, sends, first_seen_at, reading, meaning')
+        .eq('user_id', userId).eq('kanji', kanji).maybeSingle()
+      // Word cards grade against the row's own reading;
+      // kanji cards against card-readings.json.
+      const wordRead = isWordCard(kanji) ? wordReadingOf((row ?? { kanji }) as CardRow) : ''
+      const readings = isWordCard(kanji)
+        ? (wordRead ? [wordRead, ''] as [string, string] : null)
+        : await readingsFor(kanji)
       const [on, kun] = readings ?? ['', '']
       const graded = answerText !== null && readings
         ? gradeReading(answerText, on, kun)
         : { correct: false, normalized: '', accepted: [] as string[] }
       const primary = kataToHira(String(on || '').split('・')[0].trim())
         || String(kun || '').split('・')[0].replace(/[()]/g, '').trim()
-      const { data: row } = await supabaseAdmin.from('kanji_cards')
-        .select('user_id, kanji, sends, first_seen_at')
-        .eq('user_id', userId).eq('kanji', kanji).maybeSingle()
-      const url = await cardSignedUrl(kanji, 'answer')
+      const meaning = String(row?.meaning ?? (DECK_GLOSS as Record<string, { meaning?: string }>)[kanji]?.meaning ?? '').trim()
+      const url = isWordCard(kanji) ? null : await cardSignedUrl(kanji, 'answer')
       const verdict = !readings
         ? `${kanji}`
         : graded.correct
-          ? `✓ ${kanji} ${primary}`
-          : `${kanji} reads ${primary}. It comes back in a few hours.`
-      if (url && quiz.messageId) {
+          ? `✓ ${kanji} ${primary}${meaning ? ` — ${meaning}` : ''}`
+          : `${kanji} reads ${primary}.${meaning ? ` ${meaning}.` : ''} It comes back in a few hours.`
+      if (isWordCard(kanji) && quiz.messageId) {
+        const editRes = await tg(botToken, 'editMessageText', {
+          chat_id: chatId,
+          message_id: quiz.messageId,
+          text: `${verdict} · ${row?.sends ?? ''}/${CARD_ECHO_HOURS.length}`,
+          reply_markup: { inline_keyboard: [] },
+        }).catch(() => null) as { ok?: boolean } | null
+        if (editRes?.ok) {
+          await recordReactionTarget(chatId, quiz.messageId, 'card', kanji, userId)
+        }
+      } else if (url && quiz.messageId) {
         const editRes = await tg(botToken, 'editMessageMedia', {
           chat_id: chatId,
           message_id: quiz.messageId,
@@ -3666,7 +3797,7 @@ serve(async (req: Request) => {
         return true
       }
       const { data: nextRow } = await supabaseAdmin.from('kanji_cards')
-        .select('user_id, kanji, sends, first_seen_at')
+        .select('user_id, kanji, sends, first_seen_at, reading, meaning')
         .eq('user_id', userId).eq('kanji', nextKanji).maybeSingle()
       if (!nextRow) {
         await saveCardQuiz(userId, null)
@@ -3716,7 +3847,7 @@ serve(async (req: Request) => {
             ? new Date(String(lastRows[0].last_sent_at)).getTime() : 0
           if (Date.now() - lastSent < CARD_BATCH_GAP_MS) continue
           const { data: due } = await supabaseAdmin.from('kanji_cards')
-            .select('user_id, kanji, sends, first_seen_at')
+            .select('user_id, kanji, sends, first_seen_at, reading, meaning')
             .eq('user_id', link.user_id)
             .lte('next_due_at', new Date().toISOString())
             .lt('sends', CARD_ECHO_HOURS.length)
@@ -3734,7 +3865,7 @@ serve(async (req: Request) => {
             const sentToday = lastSent > 0 && dayFmt.format(new Date(lastSent)) === dayFmt.format(new Date())
             if (!sentToday) {
               const { data: next } = await supabaseAdmin.from('kanji_cards')
-                .select('user_id, kanji, sends, first_seen_at')
+                .select('user_id, kanji, sends, first_seen_at, reading, meaning')
                 .eq('user_id', link.user_id)
                 .lt('sends', CARD_ECHO_HOURS.length)
                 .order('next_due_at', { ascending: true }).limit(1)
@@ -3758,7 +3889,7 @@ serve(async (req: Request) => {
               if (keepers.length) {
                 await registerKanjiCards(link.user_id, keepers)
                 const { data: keeperRows } = await supabaseAdmin.from('kanji_cards')
-                  .select('user_id, kanji, sends, first_seen_at')
+                  .select('user_id, kanji, sends, first_seen_at, reading, meaning')
                   .eq('user_id', link.user_id)
                   .in('kanji', keepers)
                 const byKanji = new Map(
@@ -3792,7 +3923,7 @@ serve(async (req: Request) => {
           .select('user_id').eq('chat_id', job.chat_id).maybeSingle()
         const { data: row } = link?.user_id
           ? await supabaseAdmin.from('kanji_cards')
-            .select('user_id, kanji, sends, first_seen_at')
+            .select('user_id, kanji, sends, first_seen_at, reading, meaning')
             .eq('user_id', link.user_id).eq('kanji', job.text).maybeSingle()
           : { data: null }
         await supabaseAdmin.from('voice_jobs').delete().eq('id', jobId)
@@ -3831,7 +3962,7 @@ serve(async (req: Request) => {
         .select('user_id').eq('chat_id', chatId).maybeSingle()
       if (!link?.user_id) { await answer(''); return }
       const { data: row } = await supabaseAdmin.from('kanji_cards')
-        .select('user_id, kanji, sends, first_seen_at')
+        .select('user_id, kanji, sends, first_seen_at, reading, meaning')
         .eq('user_id', link.user_id).eq('kanji', kanji).maybeSingle()
       if (data.startsWith('cardans:')) {
         // A tapped reading button (issue #46): grade the
@@ -3854,10 +3985,13 @@ serve(async (req: Request) => {
           await resolveCardQuestion(chatId, link.user_id, { ...quiz, messageId }, quiz.options[idx])
           return
         }
-        const readings = await readingsFor(kanji)
+        const wordRead = isWordCard(kanji) && row ? wordReadingOf(row as CardRow) : ''
+        const readings = isWordCard(kanji)
+          ? (wordRead ? [wordRead, ''] as [string, string] : null)
+          : await readingsFor(kanji)
         if (!readings || !row) { await answer(''); return }
         if (seed === null || Number.isNaN(seed)) {
-          const cap = String(msg.caption ?? '')
+          const cap = String(msg.caption ?? msg.text ?? '')
           const m = cap.match(/·\s*(\d+)\s*\//)
           seed = m ? Number(m[1]) : row.sends
         }
@@ -3878,11 +4012,18 @@ serve(async (req: Request) => {
           const graded = gradeReading(rebuilt.options[idx], readings[0], readings[1])
           const primary = kataToHira(String(readings[0] || '').split('・')[0].trim())
             || String(readings[1] || '').split('・')[0].replace(/[()]/g, '').trim()
-          const url = await cardSignedUrl(kanji, 'answer')
-          if (url) {
+          const url = isWordCard(kanji) ? null : await cardSignedUrl(kanji, 'answer')
+          const verdictText = `${graded.correct ? `✓ ${kanji} ${primary}` : `${kanji} reads ${primary}. It comes back in a few hours.`} · ${row.sends}/${CARD_ECHO_HOURS.length}`
+          if (isWordCard(kanji)) {
+            const editRes = await tg(botToken, 'editMessageText', {
+              chat_id: chatId, message_id: messageId, text: verdictText,
+              reply_markup: { inline_keyboard: [] },
+            }).catch(() => null) as { ok?: boolean } | null
+            if (editRes?.ok) await recordReactionTarget(chatId, messageId, 'card', kanji, link.user_id)
+          } else if (url) {
             const editRes = await tg(botToken, 'editMessageMedia', {
               chat_id: chatId, message_id: messageId,
-              media: { type: 'photo', media: url, caption: `${graded.correct ? `✓ ${kanji} ${primary}` : `${kanji} reads ${primary}. It comes back in a few hours.`} · ${row.sends}/${CARD_ECHO_HOURS.length}` },
+              media: { type: 'photo', media: url, caption: verdictText },
               reply_markup: { inline_keyboard: [] },
             }).catch(() => null) as { ok?: boolean } | null
             if (editRes?.ok) await recordReactionTarget(chatId, messageId, 'card', kanji, link.user_id)
@@ -3908,6 +4049,24 @@ serve(async (req: Request) => {
         const quiz = await loadCardQuiz(link.user_id)
         if (quiz && quiz.current === kanji) {
           await resolveCardQuestion(chatId, link.user_id, { ...quiz, messageId }, null)
+          return
+        }
+        if (isWordCard(kanji)) {
+          // A word card's answer is text: the reading, the
+          // gloss, and the count — no painted face exists.
+          if (!row) return
+          const wr = wordReadingOf(row as CardRow)
+          if (!wr) return
+          const wm = String(row.meaning ?? (DECK_GLOSS as Record<string, { meaning?: string }>)[kanji]?.meaning ?? '').trim()
+          const showRes = await tg(botToken, 'editMessageText', {
+            chat_id: chatId,
+            message_id: messageId,
+            text: `${kanji} reads ${kataToHira(wr)}.${wm ? ` ${wm}.` : ''} · ${row.sends}/${CARD_ECHO_HOURS.length}`,
+            reply_markup: { inline_keyboard: [] },
+          }).catch(() => null) as { ok?: boolean } | null
+          if (showRes?.ok) {
+            await recordReactionTarget(chatId, messageId, 'card', kanji, link.user_id)
+          }
           return
         }
         const url = await cardSignedUrl(kanji, 'answer')
@@ -3937,7 +4096,7 @@ serve(async (req: Request) => {
         const shown = Number(data.split(':')[2] ?? 0)
         const hints = await cardHintsFor(kanji)
         if (!hints.length || shown >= hints.length) { await answer('No more hints'); return }
-        const cap = String(msg.caption ?? '')
+        const cap = String(msg.caption ?? msg.text ?? '')
         const next = `${cap}\nHint ${shown + 1}: ${hints[shown]}`
         if (next.length > 1000) { await answer(hints[shown]); return }
         const kb = ((msg.reply_markup ?? {}) as Record<string, unknown>).inline_keyboard as
@@ -3948,10 +4107,17 @@ serve(async (req: Request) => {
             ? [{ ...b, callback_data: `cardhint:${kanji}:${shown + 1}` }]
             : []
         })).filter((r) => r.length)
-        await tg(botToken, 'editMessageCaption', {
-          chat_id: chatId, message_id: messageId, caption: next,
-          reply_markup: { inline_keyboard: newKb },
-        }).catch(() => null)
+        if (isWordCard(kanji)) {
+          await tg(botToken, 'editMessageText', {
+            chat_id: chatId, message_id: messageId, text: next,
+            reply_markup: { inline_keyboard: newKb },
+          }).catch(() => null)
+        } else {
+          await tg(botToken, 'editMessageCaption', {
+            chat_id: chatId, message_id: messageId, caption: next,
+            reply_markup: { inline_keyboard: newKb },
+          }).catch(() => null)
+        }
         await answer('')
         await logEvent(link.user_id, 'kanji_card_sent', { kanji, action: 'hint', level: shown + 1 })
         return
@@ -4030,7 +4196,11 @@ serve(async (req: Request) => {
                 .order('next_due_at', { ascending: true }).limit(12)
               for (const row of due ?? []) {
                 const r = row as Record<string, unknown>
-                candidates.push({ kanji: String(r.kanji), due: String(r.next_due_at ?? '') })
+                const k = String(r.kanji)
+                // Rounds are single-kanji surfaces: word cards
+                // stay in their owners' private decks.
+                if ([...k].length !== 1) continue
+                candidates.push({ kanji: k, due: String(r.next_due_at ?? '') })
               }
             }
             candidates.sort((a, b) => a.due.localeCompare(b.due))
@@ -4047,10 +4217,11 @@ serve(async (req: Request) => {
         const { data: due } = await supabaseAdmin.from('kanji_cards')
           .select('kanji').eq('user_id', starterLink.user_id)
           .order('next_due_at', { ascending: true }).limit(12)
-        for (const row of due ?? []) {
+        const singles = (due ?? []).filter((row) => [...String(row.kanji)].length === 1)
+        for (const row of singles) {
           if (await soundKeyFor(row.kanji)) { kanji = row.kanji; break }
         }
-        if (!kanji && due?.length) kanji = due[0].kanji
+        if (!kanji && singles.length) kanji = singles[0].kanji
       }
       if (!kanji) {
         const keys = soundKeysCache ? Object.keys(soundKeysCache) : []
@@ -4293,7 +4464,7 @@ serve(async (req: Request) => {
     }
     const cardRowFor = async (userId: string, kanji: string) => {
       const { data } = await supabaseAdmin.from('kanji_cards')
-        .select('user_id, kanji, sends, first_seen_at')
+        .select('user_id, kanji, sends, first_seen_at, reading, meaning')
         .eq('user_id', userId).eq('kanji', kanji).maybeSingle()
       return (data ?? null) as CardRow | null
     }
@@ -4308,6 +4479,21 @@ serve(async (req: Request) => {
     const explainCardReaction = async (
       chatId: number, messageId: number, kanji: string, ownerUserId?: string | null,
     ) => {
+      // A word card explains itself in text: the reading,
+      // the gloss, and the words around it when the deck
+      // has any — no painted face exists for a word.
+      if (isWordCard(kanji)) {
+        const row = ownerUserId ? await cardRowFor(ownerUserId, kanji) : null
+        const gloss = (DECK_GLOSS as Record<string, { reading?: string; meaning?: string }>)[kanji]
+        const reading = row?.reading || gloss?.reading || ''
+        const meaning = row?.meaning || gloss?.meaning || ''
+        const lines = [
+          reading ? `${kanji} reads ${kataToHira(reading)}.` : `${kanji}`,
+          meaning || '',
+        ].filter(Boolean)
+        if (lines.length) await reactionReply(chatId, messageId, lines.join(' '))
+        return
+      }
       const readings = await readingsFor(kanji)
       const [on, kun] = readings ?? ['', '']
       const primary = kataToHira(String(on || '').split('・')[0].trim())
@@ -4534,13 +4720,62 @@ serve(async (req: Request) => {
       return true
     }
 
+    // Reply-to-ask (owner, 2027-01-02): asking Koe while
+    // replying to a message carries WHAT is being asked
+    // about — /koe on a quoted card is "explain this" with
+    // the card attached. reaction_targets already knows
+    // what each bot message is; anything else falls back to
+    // the quoted text itself.
+    const replyContextFor = async (
+      chatId: number,
+      msg: Record<string, unknown>,
+    ): Promise<string | null> => {
+      const rep = msg.reply_to_message as Record<string, unknown> | undefined
+      if (!rep) return null
+      const repId = Number(rep.message_id ?? 0)
+      if (repId) {
+        const { data: target } = await supabaseAdmin.from('reaction_targets')
+          .select('kind, ref').eq('chat_id', chatId).eq('message_id', repId).maybeSingle()
+        if (target?.kind === 'card' && target.ref) {
+          const ref = String(target.ref)
+          if (isWordCard(ref)) {
+            const { data: card } = await supabaseAdmin.from('kanji_cards')
+              .select('reading, meaning').eq('kanji', ref).not('reading', 'is', null).limit(1).maybeSingle()
+            const gloss = (DECK_GLOSS as Record<string, { reading?: string; meaning?: string }>)[ref]
+            const reading = String(card?.reading ?? gloss?.reading ?? '')
+            const meaning = String(card?.meaning ?? gloss?.meaning ?? '')
+            return `[The learner is asking about their word card ${ref}${reading ? `, which reads ${kataToHira(reading)}` : ''}${meaning ? `, meaning "${meaning}"` : ''}]`
+          }
+          const readings = await readingsFor(ref)
+          const primary = readings
+            ? kataToHira(String(readings[0] || '').split('・')[0].trim())
+              || String(readings[1] || '').split('・')[0].replace(/[()]/g, '').trim()
+            : ''
+          return `[The learner is asking about their kanji card ${ref}${primary ? `, which reads ${primary}` : ''}]`
+        }
+        if (target?.kind === 'passage' && target.ref) {
+          const { data: passage } = await supabaseAdmin.from('reading_passages')
+            .select('topic, text').eq('id', String(target.ref)).maybeSingle()
+          if (passage) {
+            return `[The learner is asking about the reading passage "${String(passage.topic ?? '')}", which begins: ${String(passage.text ?? '').slice(0, 200)}]`
+          }
+        }
+      }
+      const quoted = String(rep.text ?? rep.caption ?? '').trim()
+      if (quoted) return `[The learner is replying to: "${quoted.slice(0, 300)}"]`
+      return null
+    }
+
     // Free text and /koe share this door: the name capture
     // runs first (an awaited short reply, or 'call me X' at
-    // any time), then the tutor turn itself.
+    // any time), then the tutor turn itself. contextPrefix is
+    // invisible reply context — it never touches the name
+    // capture, which reads the learner's own words alone.
     const handleTutorText = async (
       chatId: number,
       link: { user_id: string; chat_id: number | string; declared_band?: string | null; declared_at?: string | null },
       text: string,
+      contextPrefix = '',
     ): Promise<boolean> => {
       const row = await loadState(link.user_id)
       const state = (row?.state ?? {}) as Record<string, unknown>
@@ -4552,7 +4787,7 @@ serve(async (req: Request) => {
         await sendMessage(botToken, chatId, esc(`${captured}. I like it, ${captured}. Now, what shall we work on?`), { reply_markup: tutorKeyboard() })
         return true
       }
-      return koeTutorTurn(chatId, link, text)
+      return koeTutorTurn(chatId, link, contextPrefix ? `${contextPrefix}\n${text}` : text)
     }
 
     const handleTutorCallback = async (cb: Record<string, unknown>) => {
@@ -4572,7 +4807,7 @@ serve(async (req: Request) => {
         await handleRead(chatId, { interactive: true })
       } else if (data === 'tutor:card') {
         const { data: rows } = await supabaseAdmin.from('kanji_cards')
-          .select('user_id, kanji, sends, first_seen_at')
+          .select('user_id, kanji, sends, first_seen_at, reading, meaning')
           .eq('user_id', link.user_id)
           .lt('sends', CARD_ECHO_HOURS.length)
           .order('next_due_at', { ascending: true }).limit(1)
@@ -4914,7 +5149,7 @@ serve(async (req: Request) => {
                   if (memberRow) await sendReactionCard(chatId, messageId, memberRow)
                 } else {
                   const { data: due } = await supabaseAdmin.from('kanji_cards')
-                    .select('user_id, kanji, sends, first_seen_at')
+                    .select('user_id, kanji, sends, first_seen_at, reading, meaning')
                     .eq('user_id', reactorId).neq('kanji', kanji)
                     .lt('sends', CARD_ECHO_HOURS.length)
                     .order('next_due_at', { ascending: true }).limit(1)
@@ -5605,9 +5840,23 @@ serve(async (req: Request) => {
         if (gCmd === '/card' || gCmd === '/quiz') {
           await startGroupRound(Number(chat.id), from)
         } else if (gCmd === '/koe') {
-          await handleGroupKoeBrief(Number(chat.id))
+          // Bare /koe reads the group's picture; /koe with a
+          // question answers it straight (owner, 2027-01-02).
+          const gRep = msg.reply_to_message as Record<string, unknown> | undefined
+          const quoted = String(gRep?.text ?? gRep?.caption ?? '').trim()
+          const args = gText.replace(/^\/koe(?:@\w+)?[\s,:]*/i, '').trim()
+          if (args || quoted) {
+            const question = `${quoted ? `[About: "${quoted.slice(0, 200)}"] ` : ''}${args || 'Can you explain this?'}`
+            const asker = String(from.first_name ?? 'A member')
+            await handleGroupKoeText(Number(chat.id), asker, question, Number(msg.message_id ?? 0))
+          } else {
+            await handleGroupKoeBrief(Number(chat.id))
+          }
         } else if (/^koe\b/i.test(gText)) {
-          const question = gText.replace(/^koe[\s,:]*/i, '') || 'How is our group doing?'
+          const gRep = msg.reply_to_message as Record<string, unknown> | undefined
+          const quoted = String(gRep?.text ?? gRep?.caption ?? '').trim()
+          const bare = gText.replace(/^koe[\s,:]*/i, '')
+          const question = `${quoted ? `[About: "${quoted.slice(0, 200)}"] ` : ''}${bare || 'How is our group doing?'}`
           const asker = String(from.first_name ?? 'A member')
           await handleGroupKoeText(Number(chat.id), asker, question, Number(msg.message_id ?? 0))
         } else if (gCmd === '/score') {
@@ -5889,7 +6138,7 @@ serve(async (req: Request) => {
         const cardLink = await linkByChat(chatId)
         if (cardLink) {
           const { data: rows } = await supabaseAdmin.from('kanji_cards')
-            .select('user_id, kanji, sends, first_seen_at')
+            .select('user_id, kanji, sends, first_seen_at, reading, meaning')
             .eq('user_id', cardLink.user_id)
             .lt('sends', CARD_ECHO_HOURS.length)
             .order('next_due_at', { ascending: true }).limit(1)
@@ -5963,10 +6212,24 @@ serve(async (req: Request) => {
       } else if (cmd === '/koe') {
         // Koe's own door (issue #86): the tutor, greeted by
         // name when she has one, asking when she does not.
+        // Asked something outright — '/koe what is 額?' — or
+        // called on a reply — '/koe' under a quoted card or
+        // passage — she answers straight away (owner,
+        // 2027-01-02: ask anything, together or in reply).
         const koeLink = await linkByChat(chatId)
         if (!koeLink) {
           await sendMessage(botToken, chatId, bt(telegramLang(), 'link.explainer'))
         } else {
+          const koeArgs = rest.join(' ').trim()
+          const replyCtx = await replyContextFor(chatId, msg)
+          if (koeArgs || replyCtx) {
+            const asked = await handleTutorText(
+              chatId, koeLink,
+              koeArgs || 'Can you explain this?',
+              replyCtx ?? '',
+            )
+            if (asked) return json({ ok: true })
+          }
           const row = await loadState(koeLink.user_id)
           const state = (row?.state ?? {}) as Record<string, unknown>
           const callName = state.callName as { name?: string } | undefined
@@ -6028,7 +6291,7 @@ serve(async (req: Request) => {
             return resolveCardQuestion(chatId, freeLink.user_id, quiz, text)
           })()) {
           // graded; the verdict and next question are sent
-        } else if (await handleTutorText(chatId, freeLink, text)) {
+        } else if (await handleTutorText(chatId, freeLink, text, (await replyContextFor(chatId, msg)) ?? '')) {
           // Koe answered; her message carries the doors.
         } else {
           const freeLang = await langForUser(freeLink.user_id)

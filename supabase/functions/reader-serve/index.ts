@@ -585,13 +585,37 @@ serve(async (req: Request) => {
         .filter((w) => w && !known.has(w))
       const KANJI_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/
       let cardKanji = [...new Set(newHeads.flatMap((w) => [...w].filter((ch) => KANJI_RE.test(ch))))]
-      if (!cardKanji.length) {
+      // Word cards (owner, 2027-01-02, harmonized with the
+      // bot): the dose WORDS card on the same schedule —
+      // 2–8 glyphs with at least one kanji, reading and
+      // gloss riding the row. Single-kanji rules unchanged.
+      const cardWords = rawCandidates
+        .map((c) => {
+          const t = typeof c === 'string' ? { word: c } : c as { word?: string; h?: string; reading?: string; meaning?: string }
+          return {
+            kanji: String(t?.word ?? ''),
+            reading: String(t?.reading ?? '').trim() || null,
+            meaning: String(t?.meaning ?? '').trim() || null,
+            knownHead: String(t?.h ?? t?.word ?? ''),
+          }
+        })
+        .filter((c) => c.knownHead && !known.has(c.knownHead))
+        .filter((c) => {
+          const len = [...c.kanji].length
+          return len >= 2 && len <= 8 && KANJI_RE.test(c.kanji)
+        })
+        .filter((c, i, arr) => arr.findIndex((x) => x.kanji === c.kanji) === i)
+      if (!cardKanji.length && !cardWords.length) {
         cardKanji = passageNewKanji(picked.passage.tokens, seenKanji)
       }
       cardKanji = cardKanji.filter((k) => !BASIC_KANJI.has(k))
-      if (cardKanji.length) {
+      const cardRows = [
+        ...cardKanji.map((kanji) => ({ user_id: userId, kanji })),
+        ...cardWords.map((w) => ({ user_id: userId, kanji: w.kanji, reading: w.reading, meaning: w.meaning })),
+      ]
+      if (cardRows.length) {
         await supabaseAdmin.from('kanji_cards').upsert(
-          cardKanji.map((kanji) => ({ user_id: userId, kanji })),
+          cardRows,
           { onConflict: 'user_id,kanji', ignoreDuplicates: true },
         )
       }
